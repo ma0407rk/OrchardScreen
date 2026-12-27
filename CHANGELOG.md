@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-27
+
 ### Fixed
 - Fix a disconnect during Fast User Switching on a Mac when using HEVC with a virtual display
 
