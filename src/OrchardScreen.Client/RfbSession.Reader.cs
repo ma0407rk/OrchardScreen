@@ -6,7 +6,7 @@ namespace OrchardScreen.Client;
 public sealed partial class RfbSession
 {
     private long requested;
-    private int resync; // Set off the reader when media stops; the reader then starts a fresh framebuffer.
+    private long resync; // Timestamp of the media withdrawal that needs a fresh framebuffer.
     private bool initialLayoutPending, pixelsBeforeMedia;
     private readonly byte[] headerScratch = new byte[16];
     private readonly byte[] pixelScratch = new byte[65536];
@@ -93,11 +93,15 @@ public sealed partial class RfbSession
     private async Task Update(long arrived, CancellationToken ct)
     {
         long start = io.Received - 1, decode = 0, painted = 0, copied = 0;
+        long recordArrived = io.RecordArrived;
         await io.ReadAsync(headerScratch.AsMemory(0, 3), ct);
         int count = Wire.U16(headerScratch, 1);
         var regions = new List<Rectangle>(Math.Min(count, 64));
         long answered = Volatile.Read(ref requested);
-        if (Interlocked.Exchange(ref resync, 0) != 0) framebuffer = new(Framebuffer.Width, Framebuffer.Height);
+        // A record already buffered before fallback cannot confirm a live display agent.
+        long reset = Volatile.Read(ref resync);
+        if (reset != 0 && recordArrived >= reset && Interlocked.CompareExchange(ref resync, 0, reset) == reset)
+            framebuffer = new(Framebuffer.Width, Framebuffer.Height);
         // The live Mac answers each request with one update and doesn't stream after 0x09, so
         // every update asks for the next. Asking before reading the rectangles lets the Mac
         // encode the next update while this one is received and decoded; the rectangles are read
@@ -169,6 +173,7 @@ public sealed partial class RfbSession
             pixelsBeforeMedia = true;
             await SelectFramebufferDisplay(ct);
         }
+        if (regions.Count != 0 && fallbackDisplayReady is not null) await ResumeDisplayOnPixels(ct);
         long read = Stopwatch.GetTimestamp();
         if (next is not null) await next;
         // A layout or a media fallback rearms the Mac with its own full-frame request.

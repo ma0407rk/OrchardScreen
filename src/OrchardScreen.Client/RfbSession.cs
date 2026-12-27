@@ -208,6 +208,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         {
             if (disposed) return ValueTask.CompletedTask;
             disposed = true;
+            ReleaseFallbackDisplay();
             foreach (var upload in uploads.Values) upload.Disconnect();
             FailClipboardRequests();
             CancelLayoutRequests();

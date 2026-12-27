@@ -10,6 +10,9 @@ public sealed partial class RfbSession
     private volatile MediaSession? media;
     private volatile TaskCompletionSource? retrySettled;
     private Task? framebufferResume;
+    // The old Mac agent can close UDP before screensharingd has a replacement. While
+    // waiting for the switch or fresh pixels, keep display RPCs off that dead agent.
+    private volatile TaskCompletionSource? fallbackDisplayReady;
     private bool mediaOffered; // Last 0x1c was queued after the last 0x1d. Guarded by lifetime.
     private (int Audio, int Video)? announcedPorts;
     private bool awaitingSwitchAnnouncement;
@@ -216,21 +219,27 @@ public sealed partial class RfbSession
         lock (lifetime)
         {
             if (disposed || !ReferenceEquals(media, ended)) return Task.CompletedTask;
-            return framebufferResume ??= WithdrawMedia();
+            return framebufferResume ??= WithdrawMedia(ended);
         }
     }
 
-    private async Task WithdrawMedia()
+    private async Task WithdrawMedia(MediaSession ended)
     {
-        Volatile.Write(ref resync, 1);
+        // An outstanding resize already stopped UDP. In that case ReadLayout will
+        // select the display on its reply and no additional resize is needed.
+        bool defer = options.CreateDisplay && ended.EndReason == MediaEndReason.ReceiveFailed &&
+            (mediaOffered || PendingDisplayRequest() is not null);
+        if (defer && mediaOffered) fallbackDisplayReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        probeCombined = false;
+        Volatile.Write(ref resync, Stopwatch.GetTimestamp());
         try
         {
             // Queue both writes under lifetime so a concurrent resize or retry sees the pending layout.
             var withdraw = io.Send("SetEncodings", Messages.SetEncodings(Encodings), CancellationToken.None);
-            if (options.CreateDisplay && mediaOffered)
+            if (options.CreateDisplay && mediaOffered && !defer)
                 withdraw = SentBoth(withdraw, SendResize(CurrentDisplayConfiguration(), CancellationToken.None));
             await withdraw;
-            await SelectFramebufferDisplay(CancellationToken.None, resuming: true);
+            if (!defer) await SelectFramebufferDisplay(CancellationToken.None, resuming: true);
             await RearmFramebuffer(CancellationToken.None);
         }
         catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException)
@@ -239,11 +248,29 @@ public sealed partial class RfbSession
         }
     }
 
+    private void ReleaseFallbackDisplay()
+    {
+        fallbackDisplayReady?.TrySetResult();
+        fallbackDisplayReady = null;
+    }
+
+    private ValueTask ResumeDisplayOnPixels(CancellationToken ct)
+    {
+        lock (lifetime)
+        {
+            if (disposed || fallbackDisplayReady is null || resync != 0) return default;
+            // A combined desktop can have gaps. Select the captured display on the
+            // first pixels so its framebuffer can become complete.
+            var stop = Framebuffer.IsComplete ? SendResize(CurrentDisplayConfiguration(), ct) : default;
+            return SentBoth(stop, SelectFramebufferDisplay(ct, resuming: true));
+        }
+    }
+
     private ValueTask SelectFramebufferDisplay(CancellationToken ct, bool resuming = false)
     {
         lock (lifetime)
         {
-            if (resuming) probeCombined = false;
+            if (!resuming && fallbackDisplayReady is not null) return default;
             if (displayLayout is not { HasMultipleDisplays: true } layout ||
                 media is { State: MediaState.Negotiating or MediaState.Active } || probeCombined)
                 return ValueTask.CompletedTask;
@@ -270,10 +297,13 @@ public sealed partial class RfbSession
                 return false;
             // A retry can observe Failed before the failure callback has queued the stop request.
             resumed = ResumeFramebuffer(failed);
-            if (DisplayRequestPending) return false;
+            if (LayoutReplyPending) return false;
             previous = failed;
             ports = currentPorts;
             retrySettled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            // If no pixels or switch arrived, there is no 0x451 to wait for. The
+            // new offer supersedes the old stream and its deferred stop.
+            ReleaseFallbackDisplay();
         }
         try
         {

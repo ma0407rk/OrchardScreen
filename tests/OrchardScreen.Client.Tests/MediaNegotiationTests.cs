@@ -86,6 +86,13 @@ public class MediaNegotiationTests
             await Session.ReadMessageAsync(ct);
         }
 
+        public async Task BufferFullFrame()
+        {
+            // Read just the bell, leaving a complete 2x1 raw update buffered in the same record.
+            await stream.WriteAsync(records.Encrypt([2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 1, .. new byte[12]]), ct);
+            await Session.ReadMessageAsync(ct);
+        }
+
         public async Task<VideoAccessUnit> Picture(UdpClient mac, byte[] offer, uint source, IPEndPoint? destination = null)
         {
             var media = Session.Media!;
@@ -104,10 +111,10 @@ public class MediaNegotiationTests
             Assert.Equal(Messages.FrameRequest(layout?.Width ?? 2, layout?.Height ?? 1), await Next());
         }
 
-        public async Task Fallback(bool offered = true)
+        public async Task Fallback(bool expectResize = true)
         {
             Assert.Equal(Messages.SetEncodings(Messages.Encodings), await Next());
-            if (offered) Assert.Equal(0x1d, (await Next())[0]);
+            if (expectResize) Assert.Equal(0x1d, (await Next())[0]);
             Assert.Equal(Messages.AutoUpdate(2, 1), await Next());
             Assert.Equal(Messages.FrameRequest(2, 1), await Next());
         }
@@ -144,7 +151,7 @@ public class MediaNegotiationTests
         await fixture.Media(Announcement());
         Assert.Equal(0x1c, (await fixture.Next())[0]);
         await fixture.Media(Answer);
-        fixture.Session.Media!.Stop("fixture", MediaEndReason.ReceiveFailed);
+        fixture.Session.Media!.Stop("fixture", MediaEndReason.RecoveryTimeout);
         Assert.Equal(Messages.SetEncodings(Messages.Encodings), await fixture.Next());
         Assert.Equal(0x1d, (await fixture.Next())[0]);
         if (startedWithMultiple) Assert.Equal(Messages.SetDisplay(false, 120), await fixture.Next());
@@ -405,7 +412,7 @@ public class MediaNegotiationTests
         Assert.Equal(Messages.ScrollEvent(5761, 3601, 0, 2, true), await fixture.Next());
         await session.SendGlobalDragPointerAsync(new(2880.75, 1800.75), PointerButtons.Left, ct);
         Assert.Equal(0x10, (await fixture.Next())[0]);
-        session.Media!.Stop("fixture", MediaEndReason.ReceiveFailed);
+        session.Media!.Stop("fixture", MediaEndReason.RecoveryTimeout);
         Assert.Equal(Messages.SetEncodings(Messages.Encodings), await fixture.Next());
         Assert.Equal(Messages.DisplayConfiguration(new Messages.Mode(3840, 2400, 1920, 1200)), await fixture.Next());
         Assert.Equal(new byte[] { 0x10, 3 }, (await fixture.Next())[..2]); // Encrypted left-drag release.
@@ -666,8 +673,7 @@ public class MediaNegotiationTests
         await fixture.AssertNoQueuedRequests();
 
         current.Stop("fixture", MediaEndReason.ReceiveFailed);
-        await fixture.Fallback();
-        await fixture.Layout();
+        await fixture.Fallback(expectResize: false);
         Assert.True(await session.RetryMediaAsync(ct));
         Assert.Equal(audio, session.Media!.LocalAudioEndPoint);
         Assert.Equal(video, session.Media.LocalVideoEndPoint);
@@ -684,7 +690,9 @@ public class MediaNegotiationTests
         await fixture.Next();
         await fixture.Media(Answer);
         session.Media!.Stop("old agent closed its UDP port", MediaEndReason.ReceiveFailed);
-        await fixture.Fallback();
+        await fixture.Fallback(expectResize: false);
+        await fixture.Status(4); // A heartbeat doesn't mean the next display agent is ready.
+        await fixture.AssertNoQueuedRequests();
 
         await fixture.Status(0x11);
         Assert.True(session.DisplayRequestPending);
@@ -699,10 +707,162 @@ public class MediaNegotiationTests
         var replacement = Announcement();
         await fixture.Media(replacement);
         Assert.True(retry.IsDisposed);
-        Assert.Equal(0x1c, (await fixture.Next())[0]);
+        var offer = await fixture.Next();
+        Assert.Equal(0x1c, offer[0]);
         Assert.Equal(Wire.U16(replacement, 14), session.Media!.LocalVideoEndPoint.Port);
         await fixture.Media(Answer);
+        using var sender = new UdpClient(AddressFamily.InterNetwork);
+        Assert.Equal((2, 1), (await fixture.Picture(sender, offer, 40)).CanvasSize);
         await fixture.AssertNoQueuedRequests();
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task ReceiveFailureStopsTheOldStreamOnceACompleteFramebufferArrives()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct, dynamicResolution: true);
+        var session = fixture.Session;
+        await fixture.Layout();
+        await fixture.Media(Announcement());
+        await fixture.Next();
+        await fixture.Media(Answer);
+        await fixture.BufferFullFrame();
+        session.Media!.Stop("receive failed", MediaEndReason.ReceiveFailed);
+        await fixture.Fallback(expectResize: false);
+        await session.ReadMessageAsync(ct);
+        await fixture.AssertNoQueuedRequests();
+        await fixture.Rectangle(0, 1, 1, new byte[4]);
+        Assert.Equal(Messages.FrameRequest(2, 1), await fixture.Next());
+        await fixture.AssertNoQueuedRequests();
+
+        await fixture.Rectangle(0, 2, 1, new byte[8]);
+        Assert.True(session.Framebuffer.IsComplete);
+        Assert.Equal(Messages.DynamicDisplayConfiguration(new(2, 1, 2, 1)), await fixture.Next());
+        Assert.Equal(Messages.FrameRequest(2, 1, incremental: true), await fixture.Next());
+        Assert.False(await session.RetryMediaAsync(ct));
+        await fixture.Rectangle(0, 2, 1, new byte[8]);
+        Assert.Equal(Messages.FrameRequest(2, 1, incremental: true), await fixture.Next());
+        await fixture.AssertNoQueuedRequests();
+        // With a complete frame the reader pipelines a poll before decoding the layout.
+        await fixture.Update(0x451, [0, 5, 0, 2, 0, 1, 0, 2, 0, 1]);
+        Assert.Equal(Messages.FrameRequest(2, 1, incremental: true), await fixture.Next());
+        Assert.Equal(Messages.AutoUpdate(2, 1), await fixture.Next());
+        Assert.Equal(Messages.FrameRequest(2, 1), await fixture.Next());
+        Assert.True(await session.RetryMediaAsync(ct));
+        Assert.Equal(Messages.SetEncodings([0x3f2, .. Messages.Encodings]), await fixture.Next());
+        Assert.Equal(0x1c, (await fixture.Next())[0]);
+    }
+
+    [Theory(Timeout = 5000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReceiveFailureDefersSelectionOnAGappedDesktop(bool resizing)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        var layout = new DisplayLayout(2, 3, 2, 3, uint.MaxValue, 5, [
+            new(120, new(0, 0, 2, 1), new(0, 0, 2, 1), 1),
+            new(121, new(0, 2, 2, 1), new(0, 2, 2, 1), 0)
+        ]);
+        await fixture.Layout(layout);
+        await fixture.Media(Announcement());
+        await fixture.Next();
+        await fixture.Media(Answer);
+        if (resizing)
+        {
+            await fixture.Session.SetDisplaySizeAsync(2, 1, 2, 1, ct);
+            Assert.Equal(0x1d, (await fixture.Next())[0]);
+        }
+        fixture.Session.Media!.Stop("agent gone", MediaEndReason.ReceiveFailed);
+        Assert.Equal(Messages.SetEncodings(Messages.Encodings), await fixture.Next());
+        Assert.Equal(Messages.AutoUpdate(2, 3), await fixture.Next());
+        Assert.Equal(Messages.FrameRequest(2, 3), await fixture.Next());
+        if (resizing)
+        {
+            // The outstanding resize already stops UDP. Wait for its reply before selecting.
+            await fixture.Update(0x451, DisplayLayoutTests.Payload(layout));
+            Assert.Equal(Messages.SetDisplay(false, 120), await fixture.Next());
+            Assert.Equal(Messages.AutoUpdate(2, 3), await fixture.Next());
+            Assert.Equal(Messages.FrameRequest(2, 3), await fixture.Next());
+        }
+        else
+        {
+            await fixture.Layout(layout);
+            await fixture.AssertNoQueuedRequests();
+            await fixture.Rectangle(0, 2, 1, new byte[8]);
+            Assert.Equal(Messages.SetDisplay(false, 120), await fixture.Next());
+            Assert.Equal(Messages.FrameRequest(2, 3), await fixture.Next());
+        }
+        await fixture.Layout(layout with { Height = 1 });
+        await fixture.Rectangle(0, 2, 1, new byte[8]);
+        if (!resizing)
+            Assert.Equal(Messages.DisplayConfiguration(new Messages.Mode(2, 1, 2, 1)), await fixture.Next());
+        Assert.Equal(Messages.FrameRequest(2, 1, incremental: true), await fixture.Next());
+        await fixture.AssertNoQueuedRequests();
+    }
+
+    [Theory(Timeout = 5000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReceiveFailureHoldsWindowResizeUntilSwitchOrDisconnect(bool disconnect)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct, dynamicResolution: true);
+        var session = fixture.Session;
+        await fixture.Layout();
+        await fixture.Media(Announcement());
+        await fixture.Next();
+        await fixture.Media(Answer);
+        session.Media!.Stop("agent gone", MediaEndReason.ReceiveFailed);
+        await fixture.Fallback(expectResize: false);
+        Assert.True(session.DisplayRequestPending);
+        var resize = session.SetDisplaySizeAsync(4, 2, 2, 1, ct).AsTask();
+        Assert.False(resize.IsCompleted);
+        await fixture.AssertNoQueuedRequests();
+        if (disconnect)
+        {
+            await session.DisposeAsync();
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => resize);
+            return;
+        }
+        await fixture.Status(0x11);
+        await resize;
+        Assert.Equal(Messages.DynamicDisplayConfiguration(new(2, 1, 2, 1)), await fixture.Next());
+        Assert.Equal(Messages.DynamicDisplayConfiguration(new(4, 2, 2, 1)), await fixture.Next());
+        await fixture.Layout();
+        Assert.False(await session.RetryMediaAsync(ct));
+        await fixture.Layout(new(2, 1, 4, 2, uint.MaxValue, 0, []));
+        Assert.False(session.DisplayRequestPending);
+        await fixture.AssertNoQueuedRequests();
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task ReceiveFailureWithoutPixelsOrSwitchDoesNotBlockRetry()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct);
+        var session = fixture.Session;
+        await fixture.Layout();
+        await fixture.Media(Announcement());
+        await fixture.Next();
+        await fixture.Media(Answer);
+        session.Media!.Stop("no pixels", MediaEndReason.ReceiveFailed);
+        await fixture.Fallback(expectResize: false);
+        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.MediaOrDisplaySettled += () => settled.TrySetResult();
+        Assert.True(await session.RetryMediaAsync(ct));
+        Assert.Equal(Messages.SetEncodings([0x3f2, .. Messages.Encodings]), await fixture.Next());
+        var offer = await fixture.Next();
+        Assert.Equal(0x1c, offer[0]);
+        await fixture.Media(Answer);
+        using var sender = new UdpClient(AddressFamily.InterNetwork);
+        Assert.Equal((2, 1), (await fixture.Picture(sender, offer, 40)).CanvasSize);
+        await settled.Task.WaitAsync(ct);
+        await fixture.Rectangle(0, 2, 1, new byte[8]);
+        await fixture.AssertNoQueuedRequests();
+        session.Media!.Stop("second failure", MediaEndReason.ReceiveFailed);
+        await fixture.Fallback(expectResize: false);
+        Assert.True(await session.RetryMediaAsync(ct));
     }
 
     [Fact(Timeout = 5000)]
@@ -716,7 +876,7 @@ public class MediaNegotiationTests
         await fixture.Media(Announcement());
         await fixture.Next();
         await fixture.Media(Answer);
-        session.Media!.Stop("fixture", MediaEndReason.ReceiveFailed);
+        session.Media!.Stop("fixture", MediaEndReason.RecoveryTimeout);
         Assert.Equal(Messages.SetEncodings(Messages.Encodings), await fixture.Next());
         Assert.Equal(0x1d, (await fixture.Next())[0]);
         Assert.Equal(Messages.SetDisplay(false, 130), await fixture.Next());
@@ -936,7 +1096,7 @@ public class MediaNegotiationTests
         var session = fixture.Session;
         await fixture.Media(Announcement());
         await fixture.Next();
-        session.Media!.Stop("fixture", MediaEndReason.ReceiveFailed);
+        session.Media!.Stop("fixture", MediaEndReason.NegotiationTimeout);
         await fixture.Fallback();
         await session.SetDisplaySizeAsync(2, 1, 2, 1, ct);
         await fixture.Next();
@@ -961,7 +1121,7 @@ public class MediaNegotiationTests
         await fixture.Media(Announcement());
         await fixture.Next();
         var session = fixture.Session;
-        session.Media!.Stop("fixture", MediaEndReason.ReceiveFailed);
+        session.Media!.Stop("fixture", MediaEndReason.RecoveryTimeout);
         await fixture.Fallback();
         await fixture.Layout();
         session.MediaStarted += media => media.RequireInitialVideoCanvas();
@@ -1006,7 +1166,7 @@ public class MediaNegotiationTests
         Wire.Put16(ports, 8, occupied ? ((IPEndPoint)held.Client.LocalEndPoint!).Port : 0);
         await fixture.Media(ports);
         Assert.Equal(occupied ? MediaEndReason.BindFailed : MediaEndReason.NoPorts, fixture.Session.Media!.EndReason);
-        await fixture.Fallback(offered: false);
+        await fixture.Fallback(expectResize: false);
         Assert.False(await fixture.Session.RetryMediaAsync(ct));
         await fixture.AssertNoQueuedRequests();
         await fixture.Session.DisposeAsync();
@@ -1078,7 +1238,7 @@ public class MediaNegotiationTests
         await fixture.Media(Answer);
         Assert.Equal((3200, 2132), (await fixture.Picture(mac, offer, 40)).CanvasSize);
         await fixture.AssertNoQueuedRequests();
-        media.Stop("fixture", MediaEndReason.ReceiveFailed);
+        media.Stop("fixture", MediaEndReason.RecoveryTimeout);
         Assert.Equal(Messages.SetEncodings(Messages.Encodings), await fixture.Next());
         Assert.Equal(0x1d, (await fixture.Next())[0]);
         Assert.Equal(Messages.SetDisplay(false, 81), await fixture.Next()); // Captured display, even though 89 is main.

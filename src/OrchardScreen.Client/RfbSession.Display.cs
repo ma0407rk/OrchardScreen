@@ -10,7 +10,8 @@ public sealed partial class RfbSession
     public DisplayLayout DesktopLayout => displayLayout ?? requestedLayout;
     public event Action<DisplayLayout>? LayoutChanged;
     public DisplayLayout? Layout => displayLayout;
-    public bool DisplayRequestPending { get { lock (lifetime) return initialLayoutPending || layoutRequests.Any(request => request.ResizeTime.HasValue); } }
+    private bool LayoutReplyPending => initialLayoutPending || layoutRequests.Any(request => request.ResizeTime.HasValue);
+    public bool DisplayRequestPending { get { lock (lifetime) return fallbackDisplayReady is not null || LayoutReplyPending; } }
 
     private Messages.Mode InitialMode => new(options.RenderWidth ?? options.LogicalWidth,
         options.RenderHeight ?? options.LogicalHeight, options.LogicalWidth, options.LogicalHeight);
@@ -64,7 +65,7 @@ public sealed partial class RfbSession
             lock (lifetime)
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
-                settling = retrySettled?.Task;
+                settling = retrySettled?.Task ?? fallbackDisplayReady?.Task;
                 if (settling == null) sending = SendResize(message, ct);
             }
             if (settling == null)
@@ -97,6 +98,7 @@ public sealed partial class RfbSession
     {
         // Even a same-size 0x1d stops the Mac's UDP sender until the next 0x1c.
         mediaOffered = false;
+        ReleaseFallbackDisplay();
         var reply = layoutRequests.AddLast(new LayoutRequest(configuration, restoringSession));
         return SendLayoutRequest(reply, io.Send("SetDisplayConfiguration", configuration, ct));
     }
