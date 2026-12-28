@@ -1,10 +1,79 @@
 using OrchardScreen.Client;
 using OrchardScreen.Desktop.Display;
+using OrchardScreen.Desktop.Rendering;
 
 namespace OrchardScreen.Desktop.Tests;
 
 public class ViewerViewModelTests
 {
+    [Fact]
+    public void LockingFitsThePictureAndOneToOneUnlocksWithoutChangingTheMac()
+    {
+        var viewer = new ViewerViewModel(new(Scale: ScaleMode.Actual));
+        Assert.Equal(WindowResizeMode.MatchMac, viewer.ResizeMode);
+        viewer.SelectResize(WindowResizeMode.LockAspect);
+        Assert.False(viewer.Match.Checked);
+        Assert.Equal(WindowResizeMode.LockAspect, viewer.ResizeMode);
+        Assert.Equal(ScaleMode.Fit, viewer.Scale);
+        viewer.SelectScale(ScaleMode.Actual);
+        Assert.Equal(WindowResizeMode.Free, viewer.ResizeMode);
+        Assert.Equal(ScaleMode.Actual, viewer.Scale);
+        viewer.SelectScale(ScaleMode.Fit);
+        Assert.Equal(WindowResizeMode.Free, viewer.ResizeMode);
+    }
+
+    [Fact]
+    public async Task FreeAndMatchingBothSupportOneToOneAcrossReconnects()
+    {
+        var viewer = new ViewerViewModel(new(Resolution: DesktopResolution.FullHd, LockWindowAspect: true));
+        var desktop = new DesktopSize(1920, 1080, 1920, 1080);
+        await using var first = new RfbSession(new("unused", "user"));
+        await using var next = new RfbSession(new("unused", "user"));
+        viewer.Attach(first, desktop, true, false, action => action(), TestContext.Current.CancellationToken);
+        Assert.Equal(WindowResizeMode.LockAspect, viewer.ResizeMode);
+        viewer.SelectResize(WindowResizeMode.MatchMac);
+        viewer.SelectScale(ScaleMode.Actual);
+        Assert.True(viewer.Match.Active);
+        Assert.Equal(WindowResizeMode.MatchMac, viewer.ResizeMode);
+        viewer.SelectResize(WindowResizeMode.Free);
+        Assert.Equal(ScaleMode.Actual, viewer.Scale);
+        Assert.False(viewer.Match.Checked);
+        viewer.SelectResize(WindowResizeMode.MatchMac);
+        viewer.Detach();
+        viewer.Attach(next, desktop, true, false, action => action(), TestContext.Current.CancellationToken);
+        Assert.Equal(ScaleMode.Actual, viewer.Scale);
+        Assert.Equal(WindowResizeMode.MatchMac, viewer.ResizeMode);
+        viewer.Detach();
+    }
+
+    [Fact]
+    public void LocalSelectionWhileMatchingIsUnavailableSurvivesRecovery()
+    {
+        var viewer = new ViewerViewModel(new());
+        using var denied = new MediaSession(MediaState.Unavailable, MediaEndReason.NoPorts);
+        using var available = new MediaSession(MediaState.Failed, MediaEndReason.ReceiveFailed);
+        viewer.ObserveAvailability(denied);
+        Assert.Equal(WindowResizeMode.Free, viewer.ResizeMode);
+        viewer.SelectResize(WindowResizeMode.LockAspect);
+        viewer.SelectResize(WindowResizeMode.MatchMac);
+        viewer.ObserveAvailability(available);
+        Assert.False(viewer.Match.Checked);
+        Assert.Equal(WindowResizeMode.LockAspect, viewer.ResizeMode);
+    }
+
+    [Fact]
+    public void MainDisplayCanChangeWindowShapeButNeverMatchesTheWindow()
+    {
+        var viewer = new ViewerViewModel(new(Scale: ScaleMode.Actual, Resolution: DesktopResolution.MacMainDisplay,
+            LockWindowAspect: true));
+        Assert.Equal(WindowResizeMode.Free, viewer.ResizeMode);
+        viewer.SelectResize(WindowResizeMode.LockAspect);
+        viewer.SelectResize(WindowResizeMode.MatchMac);
+        Assert.False(viewer.Match.Checked);
+        Assert.Equal(WindowResizeMode.LockAspect, viewer.ResizeMode);
+        Assert.Equal(ScaleMode.Fit, viewer.Scale);
+    }
+
     [Fact]
     public void RefusalDisablesMatchingWithoutDiscardingTheUsersChoice()
     {

@@ -11,7 +11,6 @@ using OrchardScreen.Desktop.Diagnostics;
 using OrchardScreen.Desktop.Display;
 using OrchardScreen.Desktop.FileTransfer;
 using OrchardScreen.Desktop.Input;
-using OrchardScreen.Desktop.Rendering;
 using OrchardScreen.Desktop.Resources;
 using OrchardScreen.Desktop.Sessions;
 using OrchardScreen.Windows.Audio;
@@ -29,6 +28,9 @@ public sealed partial class ViewerWindow : Window
     private readonly ClipboardSync clipboard;
     private readonly ViewerConnection connection;
     private readonly ViewerViewModel viewModel;
+    private WindowSizing? sizing;
+    private (int Width, int Height) laidOutWindow;
+    private bool aspectUpdateQueued;
     private bool closed, startPointerOnMenuClose, showingPointerNotice;
     private bool signInNeeded, keyboardReleased, active, placingWindow, barPinned;
     private readonly PictureSchedule pictures;
@@ -77,7 +79,7 @@ public sealed partial class ViewerWindow : Window
         {
             // The exit hint goes even from a pinned bar.
             BarHint.Visibility = Visibility.Collapsed;
-            if (SessionMenu.IsOpen || barPinned) return;
+            if (SessionMenu.IsOpen || DisplayFlyout.IsOpen || barPinned) return;
             FullScreenBar.Visibility = Visibility.Collapsed;
         });
         noticeTimer = Timer(2500, () => Notice.Visibility = Visibility.Collapsed);
@@ -92,7 +94,8 @@ public sealed partial class ViewerWindow : Window
             viewModel.WindowSettled(WindowDesktop());
         });
         AppWindow.Changed += OnAppWindowChanged;
-        Remote.ViewportChanged += ScheduleResize;
+        Remote.ViewportChanged += OnViewportChanged;
+        Remote.SourceSizeChanged += UpdateAspectLock;
         viewModel.PropertyChanged += (_, args) =>
         {
             if (closed) return;
@@ -114,10 +117,8 @@ public sealed partial class ViewerWindow : Window
         viewModel.ResizeFailed += error => ShowEnded(Errors.DescribeEnded(error, host), signIn: false);
         Root.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnPointerMoved), handledEventsToo: true);
 
-        Remote.ScaleMode = settings.Scale;
+        Remote.ScaleMode = viewModel.Scale;
         Remote.Modifiers = settings.Modifiers;
-        ActualItem.IsChecked = settings.Scale == ScaleMode.Actual;
-        FitItem.IsChecked = !ActualItem.IsChecked;
         LabelsItem.IsChecked = settings.Modifiers == ModifierLayout.Labels;
         PositionalItem.IsChecked = !LabelsItem.IsChecked;
 
@@ -159,11 +160,10 @@ public sealed partial class ViewerWindow : Window
 
     private void SetMenuLabels()
     {
+        SetDisplayLabels();
         FullScreenItem.Text = Strings.ViewerFullScreen;
         ReleaseItem.Text = Strings.ViewerReleaseKeyboard;
         PointerItem.Text = Strings.ViewerMovePointer;
-        FitItem.Text = Strings.ViewerFitWindow;
-        ActualItem.Text = Strings.ViewerActualSize;
         ClipboardItem.Text = Strings.ViewerSyncClipboard;
         ModifierKeysItem.Text = Strings.ViewerModifierKeys;
         PositionalItem.Text = Strings.ViewerWindowsKeysByPosition;
@@ -224,11 +224,21 @@ public sealed partial class ViewerWindow : Window
     }
 
     private DesktopSize? WindowDesktop() =>
-        AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } ? null : Remote.WindowDesktop;
+        NativeWindow.Overlapped(AppWindow.Presenter)?.State == OverlappedPresenterState.Minimized ? null : Remote.WindowDesktop;
+
+    private void OnViewportChanged()
+    {
+        if (closed) return;
+        var outer = AppWindow.Size;
+        laidOutWindow = (outer.Width, outer.Height);
+        ScheduleResize();
+    }
 
     private void ScheduleResize()
     {
         resizeTimer.Stop();
+        // The frame stays constant throughout an ordinary drag. The native callback handles each step.
+        if (sizing is not { InSizeMove: true }) UpdateAspectLock();
         if (!closed && viewModel.WindowChanged(placingWindow))
         {
             resizeTimer.Start();
@@ -236,7 +246,52 @@ public sealed partial class ViewerWindow : Window
         }
     }
 
-    private void OnMatchWindow(object sender, RoutedEventArgs e) => viewModel.SelectMatch(MatchItem.IsChecked);
+    private void UpdateAspectLock()
+    {
+        if (closed) return;
+        if (viewModel.ResizeMode != WindowResizeMode.LockAspect)
+        {
+            if (sizing != null) sizing.Frame = null;
+            return;
+        }
+        if (aspectUpdateQueued) return;
+        // A presenter or monitor change can update the frame before the title bar has been laid out.
+        aspectUpdateQueued = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, ApplyAspectLock);
+    }
+
+    private void ApplyAspectLock()
+    {
+        aspectUpdateQueued = false;
+        if (closed || viewModel.ResizeMode != WindowResizeMode.LockAspect) return;
+        var hwnd = NativeWindow.Handle(this);
+        sizing ??= new(hwnd, UpdateAspectLock);
+        var source = Remote.SourceSize;
+        var viewport = Remote.WindowViewport;
+        if (placingWindow || !Remote.IsLoaded || viewport.Width <= 0 || viewport.Height <= 0 ||
+            ViewerTitleBar.ActualHeight <= 0 || source.Width <= 0 || source.Height <= 0 ||
+            NativeWindow.Overlapped(AppWindow.Presenter)?.State != OverlappedPresenterState.Restored ||
+            NativeWindow.IsWindowArranged(hwnd))
+        {
+            sizing.Frame = null;
+            return;
+        }
+
+        // AppWindow can report the new bounds a frame before XAML. Wait for OnViewportChanged
+        // rather than subtracting the previous viewport and shrinking the window a second time.
+        var outer = AppWindow.Size;
+        if (laidOutWindow != (outer.Width, outer.Height)) return;
+        // ClientSize includes a thin border above the extended title bar that XAML never receives.
+        var min = NativeWindow.MinimumSize(hwnd);
+        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        var frame = new AspectFrame(source.Width, source.Height, outer.Width - viewport.Width,
+            outer.Height - viewport.Height, min.Width, min.Height, area.Width, area.Height);
+        sizing.Frame = frame;
+        // During a drag WM_SIZING owns the bounds. Once settled, trim existing bars on enable,
+        // restore or a change of the Mac's display, keeping the top left corner in place.
+        if (sizing.InSizeMove) return;
+        var next = frame.Fit(outer.Width, outer.Height);
+        if (next != (outer.Width, outer.Height)) AppWindow.Resize(new(next.Width, next.Height));
+    }
 
     private async Task StopAsync()
     {
@@ -244,7 +299,9 @@ public sealed partial class ViewerWindow : Window
         {
             await using var listener = clipboard;
             AppWindow.Changed -= OnAppWindowChanged;
-            Remote.ViewportChanged -= ScheduleResize;
+            Remote.ViewportChanged -= OnViewportChanged;
+            Remote.SourceSizeChanged -= UpdateAspectLock;
+            sizing?.Dispose();
             revealTimer.Stop();
             hideTimer.Stop();
             noticeTimer.Stop();
@@ -262,6 +319,7 @@ public sealed partial class ViewerWindow : Window
         // The session can still end while the closed window cleans up, and its AppWindow is gone.
         if (closed) return;
         _ = connection.EndSession();
+        DisplayFlyout.Hide();
         // Full screen would hide the way back to Windows behind the overlay.
         if (IsFullScreen) ToggleFullScreen();
         signInNeeded = signIn || CredentialStore.Read(host) == null;
@@ -452,6 +510,7 @@ public sealed partial class ViewerWindow : Window
 
     private void ShowMenu()
     {
+        DisplayFlyout.Hide();
         if (IsFullScreen)
         {
             FullScreenBar.Visibility = Visibility.Visible;
@@ -468,7 +527,7 @@ public sealed partial class ViewerWindow : Window
     private void OnMenuClosed(object? sender, object e)
     {
         // Disconnect closes the window from the menu; the menu then closes on a destroyed AppWindow.
-        if (closed) return;
+        if (closed || DisplayFlyout.IsOpen || SessionMenu.IsOpen) return;
         hideTimer.Interval = TimeSpan.FromMilliseconds(250);
         if (IsFullScreen) hideTimer.Start();
         FocusRemote();
@@ -485,6 +544,7 @@ public sealed partial class ViewerWindow : Window
 
     private void ToggleFullScreen()
     {
+        DisplayFlyout.Hide();
         if (IsFullScreen)
         {
             AppWindow.SetPresenter(AppWindowPresenterKind.Default);
@@ -547,43 +607,14 @@ public sealed partial class ViewerWindow : Window
         hideTimer.Start();
     }
 
-    private void OnScale(object sender, RoutedEventArgs e)
-    {
-        Remote.ScaleMode = ActualItem.IsChecked ? ScaleMode.Actual : ScaleMode.Fit;
-        SettingsStore.Update(s => s with { Scale = Remote.ScaleMode });
-        SyncToolbar();
-    }
-
     private void OnSyncClipboard(object sender, RoutedEventArgs e) => clipboard.ToggleCommand.Execute(null);
 
     private void SyncToolbar()
     {
-        FitButton.IsChecked = FitItem.IsChecked;
-        ActualButton.IsChecked = ActualItem.IsChecked;
-        var match = viewModel.Match;
-        MatchItem.Text = match.Label;
-        MatchItem.IsChecked = match.Checked;
-        MatchButton.IsChecked = match.Checked;
-        MatchButton.IsEnabled = MatchItem.IsEnabled = match.Enabled;
-        MatchButton.Visibility = MatchItem.Visibility = match.Visible ? Visibility.Visible : Visibility.Collapsed;
-        ToolTipService.SetToolTip(MatchButton, match.ToolTip);
+        SyncDisplayMenu();
         ClipboardItem.IsChecked = clipboard.Enabled;
         ClipboardButton.IsChecked = BarClipboardButton.IsChecked = clipboard.Enabled;
         ClipboardItem.IsEnabled = ClipboardButton.IsEnabled = BarClipboardButton.IsEnabled = clipboard.ToggleCommand.CanExecute(null);
-    }
-
-    private void OnScaleButton(object sender, RoutedEventArgs e)
-    {
-        bool actual = ReferenceEquals(sender, ActualButton);
-        (ActualItem.IsChecked, FitItem.IsChecked) = (actual, !actual);
-        OnScale(sender, e);
-        FocusRemote();
-    }
-
-    private void OnMatchButton(object sender, RoutedEventArgs e)
-    {
-        viewModel.SelectMatch(MatchButton.IsChecked == true);
-        FocusRemote();
     }
 
     private void OnClipboardButton(object sender, RoutedEventArgs e)

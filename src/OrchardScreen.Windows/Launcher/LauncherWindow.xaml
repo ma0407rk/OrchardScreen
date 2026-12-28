@@ -250,6 +250,20 @@
             <Border Style="{StaticResource Card}">
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                 <StackPanel VerticalAlignment="Center">
+                  <TextBlock Text="{x:Bind res:Strings.SettingsLockAspect}" TextWrapping="Wrap" />
+                  <TextBlock Text="{x:Bind res:Strings.SettingsLockAspectDescription}"
+                             Style="{StaticResource Description}" />
+                </StackPanel>
+                <ToggleSwitch x:Name="LockAspectSwitch"
+                  IsOn="{x:Bind ViewModel.Preferences.LockWindowAspect, Mode=TwoWay}"
+                  Grid.Column="1" VerticalAlignment="Center" MinWidth="0" AutomationProperties.Name="{x:Bind res:Strings.SettingsLockAspect}"
+                  AutomationProperties.HelpText="{x:Bind res:Strings.SettingsLockAspectDescription}" />
+              </Grid>
+            </Border>
+
+            <Border Style="{StaticResource Card}">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                <StackPanel VerticalAlignment="Center">
                   <TextBlock Text="{x:Bind res:Strings.SettingsVideo}" />
                   <TextBlock Text="{x:Bind res:Strings.SettingsVideoDescription}"
                              Style="{StaticResource Description}" />

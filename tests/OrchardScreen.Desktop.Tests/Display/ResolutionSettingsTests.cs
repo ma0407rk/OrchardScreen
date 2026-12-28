@@ -2,11 +2,26 @@ using System.Text.Json;
 using OrchardScreen.Client;
 using OrchardScreen.Desktop.Display;
 using OrchardScreen.Desktop.Hosts;
+using OrchardScreen.Desktop.Launcher;
 
 namespace OrchardScreen.Desktop.Tests;
 
 public class ResolutionSettingsTests
 {
+    [Fact]
+    public void AspectLockIsOptInAndOnlyChangesTheWindowPreference()
+    {
+        var saved = JsonSerializer.Deserialize("{}", SettingsJson.Default.Settings)!;
+        var preferences = new SettingsViewModel(saved, true, change => saved = change(saved));
+        Assert.False(preferences.LockWindowAspect);
+        var otherWindow = saved = saved with { SyncClipboard = false };
+        preferences.LockWindowAspect = true;
+        var json = JsonSerializer.Serialize(saved, SettingsJson.Default.Settings);
+        Assert.Equal(otherWindow with { LockWindowAspect = true }, JsonSerializer.Deserialize(json, SettingsJson.Default.Settings));
+        preferences.LockWindowAspect = false;
+        Assert.Equal(otherWindow, saved);
+    }
+
     [Fact]
     public void SavingMetricsRequiresOptIn()
     {

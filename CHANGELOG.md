@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+- Windows can keep the viewer window in proportion to the Mac's display when you drag an edge or corner
+
+### Changed
+- Windows groups window resizing and picture scaling in one Display menu on the title bar and full-screen toolbar
+
+### Fixed
+- Pause resolution matching when the Windows viewer is minimized and enforce the launcher's minimum window size
+
 ## [0.4.6] - 2026-12-27
 
 ### Fixed

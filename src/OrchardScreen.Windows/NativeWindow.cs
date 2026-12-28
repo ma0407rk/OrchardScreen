@@ -1,12 +1,32 @@
 using System.Runtime.InteropServices;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using WinRT;
 
 namespace OrchardScreen.Windows;
 
 internal static partial class NativeWindow
 {
+    // NativeAOT can project an overlapped window's presenter as the base AppWindowPresenter.
+    // Check the WinRT kind and request the concrete projection explicitly.
+    internal static OverlappedPresenter? Overlapped(AppWindowPresenter presenter) =>
+        presenter.Kind == AppWindowPresenterKind.Overlapped ? presenter.As<OverlappedPresenter>() : null;
+
     [LibraryImport("user32.dll")]
     private static partial uint GetDpiForWindow(nint hwnd);
+
+    [LibraryImport("user32.dll")]
+    private static partial int GetSystemMetricsForDpi(int index, uint dpi);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool IsWindowArranged(nint hwnd);
+
+    internal static (int Width, int Height) MinimumSize(nint hwnd)
+    {
+        uint dpi = GetDpiForWindow(hwnd);
+        return (GetSystemMetricsForDpi(34, dpi), GetSystemMetricsForDpi(35, dpi)); // SM_CXMINTRACK, SM_CYMINTRACK
+    }
 
     [LibraryImport("kernel32.dll")]
     private static partial nint GetModuleHandleW(nint moduleName);

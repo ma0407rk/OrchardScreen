@@ -46,7 +46,7 @@ public sealed partial class LauncherWindow : Window
         NativeWindow.SetAppIcon(this);
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
-        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        if (NativeWindow.Overlapped(AppWindow.Presenter) is { } presenter)
         {
             double scale = NativeWindow.Scale(this);
             presenter.PreferredMinimumWidth = (int)(520 * scale);

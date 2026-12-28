@@ -64,6 +64,8 @@ public sealed partial class RemoteView : UserControl
 
     public event EventHandler<LocalCommand>? LocalCommand;
     internal event Action? ViewportChanged;
+    internal event Action? SourceSizeChanged;
+    internal (int Width, int Height) SourceSize { get; private set; }
     /// <summary>Raised on the UI thread. Null when no copy is running.</summary>
     internal event Action<FileTransferState?>? TransferChanged;
     internal event Action<FileTransferResult>? TransferCompleted;
@@ -290,8 +292,6 @@ public sealed partial class RemoteView : UserControl
         catch (Exception error) when (error is COMException or InvalidCastException) { return true; }
     }
 
-    private Viewport PresentedView => renderer?.PresentedView ?? default;
-
     private Viewport InputView => renderer?.InputView ?? default;
 
     private void UpdateView()
@@ -302,7 +302,7 @@ public sealed partial class RemoteView : UserControl
         {
             var size = SurfaceSize.FromDips(panel.ActualWidth, panel.ActualHeight,
                 panel.CompositionScaleX, panel.CompositionScaleY);
-            var view = PresentedView;
+            var (view, ready) = renderer?.PresentedView ?? default;
             // Consider the space freed by both scrollbars when a smaller source takes over.
             var available = SurfaceSize.FromDips(ActualWidth, ActualHeight, size.DpiX, size.DpiY);
             bool scroll = scale == ScaleMode.Actual &&
@@ -311,6 +311,13 @@ public sealed partial class RemoteView : UserControl
             ConfigureBar(vertical, scroll ? view.SourceHeight : 0, size.Height);
             renderer?.SetSurface(size, scale, horizontal.Value, vertical.Value);
             UpdatePointerClip();
+            // A temporary blank framebuffer while video starts can have a different aspect ratio.
+            var source = ready ? (view.SourceWidth, view.SourceHeight) : default;
+            if (SourceSize != source)
+            {
+                SourceSize = source;
+                SourceSizeChanged?.Invoke();
+            }
         }
         catch (Exception error) when (relativeMouse != null) { StopDesktopPointer(error.Message); }
         finally { updatingBars = false; }

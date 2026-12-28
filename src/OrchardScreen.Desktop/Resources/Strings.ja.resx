@@ -336,6 +336,14 @@
     <value>ランチャー</value>
     <comment>Section heading for settings of the window that lists Macs.</comment>
   </data>
+  <data name="SettingsLockAspect" xml:space="preserve">
+    <value>ウインドウの縦横比を固定</value>
+    <comment>Setting and display menu item for resizing the window in proportion to the Mac screen.</comment>
+  </data>
+  <data name="SettingsLockAspectDescription" xml:space="preserve">
+    <value>ウインドウの端や角をドラッグしても、Macの画面の縦横比を保ちます。解像度を固定するかMacのメインディスプレイを選び、「全体を表示」を使うと有効になります。</value>
+    <comment>Default for new Windows connections. Use the same name as ViewerFitWindow.</comment>
+  </data>
   <data name="SettingsMacDisplay" xml:space="preserve">
     <value>Macのディスプレイ</value>
     <comment>Selector for the remote display and resolution.</comment>
@@ -505,12 +513,16 @@
     <comment>{0} is the number of queued batches of files.</comment>
   </data>
   <data name="ViewerActualSize" xml:space="preserve">
-    <value>実際のサイズ</value>
+    <value>1:1 ピクセル</value>
     <comment>Show the picture at its original pixel size.</comment>
   </data>
   <data name="ViewerActualSizeTip" xml:space="preserve">
-    <value>1:1の物理ピクセル</value>
-    <comment>Actual size button tooltip. Each Mac pixel occupies one local pixel.</comment>
+    <value>ピクセル等倍で表示します。画面が収まらないときはスクロールできます。</value>
+    <comment>Shown when viewing the picture at 1:1.</comment>
+  </data>
+  <data name="ViewerActualUnlockHint" xml:space="preserve">
+    <value>1:1 を選ぶとウインドウの縦横比の固定が解除されます。</value>
+    <comment>Shown before switching from a locked window to 1:1.</comment>
   </data>
   <data name="ViewerDisconnect" xml:space="preserve">
     <value>接続解除</value>
@@ -519,6 +531,14 @@
   <data name="ViewerDisconnected" xml:space="preserve">
     <value>接続が解除されました</value>
     <comment>Title shown after a session ends.</comment>
+  </data>
+  <data name="ViewerDisplay" xml:space="preserve">
+    <value>表示</value>
+    <comment>Opens the display menu on the title bar and full-screen bar.</comment>
+  </data>
+  <data name="ViewerDisplayActual" xml:space="preserve">
+    <value>表示 · 1:1</value>
+    <comment>Display menu button while viewing at 1:1.</comment>
   </data>
   <data name="ViewerExitFullScreen" xml:space="preserve">
     <value>フルスクリーンを解除</value>
@@ -532,13 +552,29 @@
     <value>フルスクリーンを解除（Ctrl+Alt+Shift+F）</value>
     <comment>Exit full screen button tooltip. Keep the shortcut.</comment>
   </data>
-  <data name="ViewerFit" xml:space="preserve">
-    <value>フィット</value>
-    <comment>Short button label. Scale the picture to fit the viewer window.</comment>
+  <data name="ViewerFitHint" xml:space="preserve">
+    <value>ウインドウに収まるように画面全体を拡大・縮小します。</value>
+    <comment>Shown when scaling the picture to fit the window.</comment>
   </data>
   <data name="ViewerFitWindow" xml:space="preserve">
-    <value>ウインドウに合わせる</value>
+    <value>全体を表示</value>
     <comment>Scale the picture locally to fit the viewer window.</comment>
+  </data>
+  <data name="ViewerFollowResize" xml:space="preserve">
+    <value>ウインドウに合わせてMacの解像度を変更</value>
+    <comment>Continuously resize the Mac virtual display with the window.</comment>
+  </data>
+  <data name="ViewerFollowResizeHint" xml:space="preserve">
+    <value>ウインドウを広げると、Macのデスクトップで使える領域が広がります。</value>
+    <comment>Effect of changing the Mac virtual display resolution.</comment>
+  </data>
+  <data name="ViewerFreeResize" xml:space="preserve">
+    <value>自由にサイズを変更</value>
+    <comment>Resize the local window without constraints on its shape.</comment>
+  </data>
+  <data name="ViewerFreeResizeHint" xml:space="preserve">
+    <value>幅と高さを別々に変更できます。Macの解像度は変わりません。</value>
+    <comment>Effect of resizing freely.</comment>
   </data>
   <data name="ViewerFullScreen" xml:space="preserve">
     <value>フルスクリーン</value>
@@ -564,6 +600,14 @@
     <value>Alt → Command、Super → Option</value>
     <comment>Map Linux modifier keys to Mac keys by position.</comment>
   </data>
+  <data name="ViewerLockResizeHint" xml:space="preserve">
+    <value>画面の縦横比に合わせて幅と高さが変わります。Macの解像度は変わりません。</value>
+    <comment>Effect of locking the window aspect ratio.</comment>
+  </data>
+  <data name="ViewerLockSwitchHint" xml:space="preserve">
+    <value>固定すると「全体を表示」に切り替わります。</value>
+    <comment>Shown at 1:1. Use the same name as ViewerFitWindow.</comment>
+  </data>
   <data name="ViewerMatchWindow" xml:space="preserve">
     <value>解像度を合わせる</value>
     <comment>Change the Mac display resolution to match the viewer window.</comment>
@@ -573,8 +617,8 @@
     <comment>Disabled Match window menu item. Use the macOS name for High-Performance mode.</comment>
   </data>
   <data name="ViewerMatchWindowRefusedNotice" xml:space="preserve">
-    <value>「解像度を合わせる」は使用できません：このMacで高パフォーマンスモードが許可されなかったため、元の解像度のままになります。</value>
-    <comment>Notice explaining the disabled Match window setting.</comment>
+    <value>このMacで高パフォーマンスモードが許可されなかったため、解像度は変わりません。</value>
+    <comment>Notice explaining why the Mac resolution cannot follow the window.</comment>
   </data>
   <data name="ViewerMatchWindowRefusedTip" xml:space="preserve">
     <value>高パフォーマンスモードが必要です</value>
@@ -656,6 +700,10 @@
     <value>キーボードを解放（Ctrl+Alt+Shift+G）</value>
     <comment>Release keyboard button tooltip. Keep the shortcut.</comment>
   </data>
+  <data name="ViewerResizeHeading" xml:space="preserve">
+    <value>ウインドウのサイズ変更時</value>
+    <comment>Heading for window resize behavior in the display menu.</comment>
+  </data>
   <data name="ViewerResumeKeyboard" xml:space="preserve">
     <value>キーボード入力を再開</value>
     <comment>Resume sending keystrokes to the Mac.</comment>
@@ -663,6 +711,10 @@
   <data name="ViewerResumeKeyboardTip" xml:space="preserve">
     <value>キーボード入力を再開（Ctrl+Alt+Shift+G）</value>
     <comment>Resume keyboard button tooltip. Keep the shortcut.</comment>
+  </data>
+  <data name="ViewerScaleHeading" xml:space="preserve">
+    <value>表示倍率</value>
+    <comment>Label for local scaling in the display menu.</comment>
   </data>
   <data name="ViewerSignIn" xml:space="preserve">
     <value>サインイン…</value>

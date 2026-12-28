@@ -1,7 +1,10 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using OrchardScreen.Client;
+using OrchardScreen.Desktop.Rendering;
 
 namespace OrchardScreen.Desktop.Display;
+
+internal enum WindowResizeMode { Free, LockAspect, MatchMac }
 
 internal readonly record struct MatchWindowState(bool Visible, bool Enabled, bool Checked)
 {
@@ -17,12 +20,20 @@ internal sealed partial class ViewerViewModel : ObservableObject
     private RfbSession? attached;
     private Action? unsubscribe;
     private CancellationToken stopping;
+    private bool lockAspect;
 
-    internal ViewerViewModel(Settings settings) => Match =
-        new(settings.AllowDisplayResize, true, settings.Resolution == DesktopResolution.MatchWindow);
+    internal ViewerViewModel(Settings settings)
+    {
+        Match = new(settings.AllowDisplayResize, true, settings.Resolution == DesktopResolution.MatchWindow);
+        Scale = settings.Scale;
+        lockAspect = settings.LockWindowAspect && Scale == ScaleMode.Fit;
+    }
 
     [ObservableProperty]
     public partial MatchWindowState Match { get; private set; }
+    public ScaleMode Scale { get; private set; }
+    public WindowResizeMode ResizeMode => Match.Active ? WindowResizeMode.MatchMac
+        : lockAspect ? WindowResizeMode.LockAspect : WindowResizeMode.Free;
     public DesktopSize Current => resolution.Current;
     [ObservableProperty]
     public partial bool HasMultipleDisplays { get; private set; }
@@ -36,8 +47,24 @@ internal sealed partial class ViewerViewModel : ObservableObject
     public void SelectMatch(bool value)
     {
         if (!Match.Visible || !Match.Enabled) return;
-        if (value) resolution.ResetRequest();
-        Match = Match with { Checked = value };
+        SelectResize(value ? WindowResizeMode.MatchMac : WindowResizeMode.Free);
+    }
+
+    public void SelectResize(WindowResizeMode mode)
+    {
+        bool match = mode == WindowResizeMode.MatchMac;
+        if (match && (!Match.Visible || !Match.Enabled)) return;
+        lockAspect = mode == WindowResizeMode.LockAspect;
+        if (lockAspect) Scale = ScaleMode.Fit;
+        if (match && !Match.Checked) resolution.ResetRequest();
+        // An explicit local choice supersedes a pending match even while the Mac refuses it.
+        Match = Match with { Checked = match };
+    }
+
+    public void SelectScale(ScaleMode scale)
+    {
+        Scale = scale;
+        if (scale == ScaleMode.Actual) lockAspect = false;
     }
 
     // Only an announcement without ports means the Mac declined High Performance mode.

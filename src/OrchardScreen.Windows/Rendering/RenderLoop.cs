@@ -24,6 +24,7 @@ internal sealed class RenderLoop : IDisposable
     private nint published;
     private bool bound;
     private Viewport presentedView;
+    private bool pictureReady;
     private MediaSession? presentedVideo;
     // False while a resize transition draws the old picture: it no longer matches the Mac's coordinates.
     private bool interactive = true;
@@ -195,9 +196,9 @@ internal sealed class RenderLoop : IDisposable
         }
     }
 
-    public Viewport PresentedView
+    public (Viewport View, bool Ready) PresentedView
     {
-        get { lock (binding) return bound ? presentedView : default; }
+        get { lock (binding) return bound ? (presentedView, pictureReady) : default; }
     }
 
     public Viewport InputView
@@ -216,12 +217,13 @@ internal sealed class RenderLoop : IDisposable
 
     // Only the render thread writes the snapshot. Pointer events can read a new transform
     // immediately, including while the UI is processing a resize or a scrollbar change.
-    private void PublishView(Viewport next, MediaSession? source = null, bool takesInput = true)
+    private void PublishView(Viewport next, MediaSession? source = null, bool takesInput = true, bool ready = false)
     {
         lock (binding)
         {
             interactive = takesInput;
-            if (presentedView == next && presentedVideo == source) return;
+            if (presentedView == next && presentedVideo == source && pictureReady == ready) return;
+            pictureReady = ready;
             presentedView = next;
             presentedVideo = source;
         }
@@ -481,7 +483,8 @@ internal sealed class RenderLoop : IDisposable
 
             long startPresent = owner.metrics is null ? 0 : Stopwatch.GetTimestamp();
             target!.Chain.Present(1, PresentFlags.None).CheckError();
-            owner.PublishView(view, presentedCanvas?.Media, takesInput: step.Stage == TransitionStage.None);
+            owner.PublishView(view, presentedCanvas?.Media, takesInput: step.Stage == TransitionStage.None,
+                ready: ready && step.Stage == TransitionStage.None);
             if (step.Stage != TransitionStage.Hold)
             {
                 owner.metrics?.RecordFramePresented(videoSize, region, stripArrivals, startPresent,

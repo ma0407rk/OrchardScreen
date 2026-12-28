@@ -26,10 +26,6 @@
           <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE962;" /></MenuFlyoutItem.Icon>
         </MenuFlyoutItem>
         <MenuFlyoutSeparator />
-        <ToggleMenuFlyoutItem x:Name="MatchItem" Click="OnMatchWindow" />
-        <RadioMenuFlyoutItem x:Name="FitItem" GroupName="Scale" IsChecked="True" Click="OnScale" />
-        <RadioMenuFlyoutItem x:Name="ActualItem" GroupName="Scale" Click="OnScale" />
-        <MenuFlyoutSeparator />
         <ToggleMenuFlyoutItem x:Name="ClipboardItem" Click="OnSyncClipboard">
           <ToggleMenuFlyoutItem.Icon><FontIcon Glyph="&#xE77F;" /></ToggleMenuFlyoutItem.Icon>
         </ToggleMenuFlyoutItem>
@@ -45,6 +41,53 @@
           <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8CD;" /></MenuFlyoutItem.Icon>
         </MenuFlyoutItem>
       </MenuFlyout>
+      <Style x:Key="DisplayHint" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+        <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+      </Style>
+      <!-- Shared by the title bar and the full-screen bar. -->
+      <Flyout x:Key="DisplayFlyout" x:Name="DisplayFlyout" Placement="Bottom" ShouldConstrainToRootBounds="False"
+              Opened="OnMenuOpened" Closed="OnMenuClosed">
+        <!-- The presenter scrolls sideways, so text wraps only at a fixed width. -->
+        <StackPanel Width="304" Spacing="8">
+          <TextBlock x:Name="ResizeHeading" Style="{StaticResource BodyStrongTextBlockStyle}" />
+          <!-- No GroupName: siblings in one panel already exclude each other, within this window only. -->
+          <StackPanel Spacing="4">
+            <RadioButton x:Name="FreeResize" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Checked="OnResizeChoice">
+              <StackPanel>
+                <TextBlock x:Name="FreeResizeText" TextWrapping="Wrap" />
+                <TextBlock x:Name="FreeResizeHint" Style="{StaticResource DisplayHint}" />
+              </StackPanel>
+            </RadioButton>
+            <RadioButton x:Name="LockResize" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Checked="OnResizeChoice">
+              <StackPanel>
+                <TextBlock x:Name="LockResizeText" TextWrapping="Wrap" />
+                <TextBlock x:Name="LockResizeHint" Style="{StaticResource DisplayHint}" />
+                <TextBlock x:Name="LockSwitchHint" Style="{StaticResource DisplayHint}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+              </StackPanel>
+            </RadioButton>
+            <RadioButton x:Name="FollowResize" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Checked="OnResizeChoice">
+              <StackPanel>
+                <TextBlock x:Name="FollowResizeText" TextWrapping="Wrap" />
+                <TextBlock x:Name="FollowResizeHint" Style="{StaticResource DisplayHint}" />
+              </StackPanel>
+            </RadioButton>
+          </StackPanel>
+          <Border Height="1" Margin="0,4" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+          <Grid ColumnDefinitions="Auto,*,*">
+            <TextBlock x:Name="ScaleHeading" VerticalAlignment="Center" Margin="0,0,16,0" />
+            <ToggleButton x:Name="FitButton" Grid.Column="1" MinHeight="32" Padding="8,4" CornerRadius="4,0,0,4"
+                          HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Checked="OnScaleChoice" Unchecked="OnScaleChoice">
+              <TextBlock x:Name="FitText" TextWrapping="Wrap" TextAlignment="Center" />
+            </ToggleButton>
+            <ToggleButton x:Name="ActualButton" Grid.Column="2" MinHeight="32" Padding="8,4" CornerRadius="0,4,4,0"
+                          HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Checked="OnScaleChoice" Unchecked="OnScaleChoice">
+              <TextBlock x:Name="ActualText" TextWrapping="Wrap" TextAlignment="Center" />
+            </ToggleButton>
+          </Grid>
+          <TextBlock x:Name="ScaleHint" Style="{StaticResource DisplayHint}" />
+        </StackPanel>
+      </Flyout>
     </Grid.Resources>
 
     <TitleBar x:Name="ViewerTitleBar" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
@@ -53,15 +96,7 @@
       </TitleBar.IconSource>
       <TitleBar.RightHeader>
         <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,4,0">
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,4,0">
-            <ToggleButton x:Name="FitButton" Content="{x:Bind res:Strings.ViewerFit}" Height="32" Padding="12,0" CornerRadius="4,0,0,4" Click="OnScaleButton"
-                          ToolTipService.ToolTip="{x:Bind res:Strings.ViewerFitWindow}" />
-            <ToggleButton x:Name="ActualButton" Content="{x:Bind res:Strings.ViewerActualSize}" Height="32" Padding="12,0" CornerRadius="0,4,4,0" Click="OnScaleButton"
-                          ToolTipService.ToolTip="{x:Bind res:Strings.ViewerActualSizeTip}" />
-          </StackPanel>
-          <!-- Fit and Actual size scale the picture here; Match window resizes the Mac's display. -->
-          <AppBarSeparator Padding="0" Height="32" />
-          <ToggleButton x:Name="MatchButton" Content="{x:Bind res:Strings.ViewerMatchWindow}" Height="32" Padding="12,0" Click="OnMatchButton" />
+          <DropDownButton x:Name="DisplayButton" Height="32" Padding="12,0" Flyout="{StaticResource DisplayFlyout}" />
           <ToggleButton x:Name="ClipboardButton" Height="32" Width="40" Padding="0" Click="OnClipboardButton"
                         ToolTipService.ToolTip="{x:Bind res:Strings.ViewerSyncClipboard}" AutomationProperties.Name="{x:Bind res:Strings.ViewerSyncClipboard}">
             <FontIcon Glyph="&#xE77F;" FontSize="14" />
@@ -105,6 +140,7 @@
           <TextBlock x:Name="BarHint" VerticalAlignment="Center" Margin="0,0,8,0" Visibility="Collapsed"
                      Text="{x:Bind res:Strings.ViewerExitFullScreenHint}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
           <AppBarSeparator Padding="0" Height="24" />
+          <DropDownButton x:Name="BarDisplayButton" Height="32" Padding="12,0" CornerRadius="16" Flyout="{StaticResource DisplayFlyout}" />
           <ToggleButton x:Name="BarClipboardButton" Width="36" Height="32" Padding="0" CornerRadius="16" Click="OnClipboardButton"
                         ToolTipService.ToolTip="{x:Bind res:Strings.ViewerSyncClipboard}" AutomationProperties.Name="{x:Bind res:Strings.ViewerSyncClipboard}">
             <FontIcon Glyph="&#xE77F;" FontSize="14" />

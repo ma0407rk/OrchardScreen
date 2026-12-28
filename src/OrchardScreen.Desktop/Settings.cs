@@ -20,7 +20,7 @@ public sealed record Settings(ModifierLayout Modifiers = ModifierLayout.Position
     DesktopResolution Resolution = DesktopResolution.MatchWindow,
     int DaysWithConnection = 0, DateOnly? LastConnectionDay = null, int StarPromptShows = 0, bool StarPromptClosed = false,
     bool SaveScreenPictures = true, LauncherLayout Layout = LauncherLayout.Gallery,
-    InterfaceLanguage Language = InterfaceLanguage.System)
+    InterfaceLanguage Language = InterfaceLanguage.System, bool LockWindowAspect = false)
 {
     // Days, not connections: trying settings on the first day can reach ten connections in minutes.
     internal const int StarPromptDays = 5;

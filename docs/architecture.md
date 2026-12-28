@@ -1,7 +1,8 @@
 # OrchardScreen architecture
 
-When a user turns on **Match Window**, the Windows and Linux controls both call
-`ViewerViewModel.SelectMatch`. Each window measures its own viewport after the resize
+When the Mac's resolution follows the window, Windows and Linux both use
+`ViewerViewModel.SelectResize` (via `SelectMatch` on Linux).
+Each window measures its own viewport after the resize
 timer fires. The view model sends the size through `RfbSession` and waits for the Mac's
 reply. A second resize during that wait replaces the desired size. A reply can release
 the next request even when it carries no new geometry.

@@ -12,7 +12,7 @@ public sealed class SettingsViewModel : ObservableObject
     private readonly (DesktopResolution Resolution, string Label)[] resolutions = LauncherText.Resolutions;
 
     private int languageIndex, resolutionIndex, depthIndex;
-    private bool video, saveMetrics;
+    private bool lockWindowAspect, video, saveMetrics;
 
     internal SettingsViewModel(Settings settings, bool videoAvailable, Action<Func<Settings, Settings>> update)
     {
@@ -21,6 +21,7 @@ public sealed class SettingsViewModel : ObservableObject
         languageIndex = Math.Max(0, Array.IndexOf(AppLanguage.Choices, settings.Language));
         resolutionIndex = Math.Max(0, Array.FindIndex(resolutions, r => r.Resolution == settings.Resolution));
         depthIndex = settings.Depth == PixelDepth.Bits16 ? 1 : 0;
+        lockWindowAspect = settings.LockWindowAspect;
         video = settings.Video && videoAvailable;
         saveMetrics = settings.SaveMetrics;
         this.update = update;
@@ -48,6 +49,15 @@ public sealed class SettingsViewModel : ObservableObject
         {
             if (value >= 0 && value < resolutions.Length && SetProperty(ref resolutionIndex, value))
                 update(s => s with { Resolution = resolutions[value].Resolution });
+        }
+    }
+
+    public bool LockWindowAspect
+    {
+        get => lockWindowAspect;
+        set
+        {
+            if (SetProperty(ref lockWindowAspect, value)) update(s => s with { LockWindowAspect = value });
         }
     }
 

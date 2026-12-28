@@ -47,16 +47,18 @@ Unsigned Windows builds may trigger SmartScreen. Verify the download against `SH
 
 ## Windows usage
 
-In the launcher, **All Macs** lists each Mac once, with a green dot when it's on the network now. The viewer's title bar has the common controls; the rest are in the **…** menu.
+In the launcher, **All Macs** lists each Mac once, with a green dot when it's on the network now. Open **Display** on the viewer's title bar or full-screen toolbar to choose how the window resizes and how the picture scales. Other session options are in the **…** menu.
 
 | Control | Behavior |
 |---|---|
 | `Ctrl+Alt+Shift+F` | Toggle full screen (hover at top center to show or pin the bar) |
-| `Ctrl+Alt+Shift+M` | Session menu, including scaling, clipboard sync and modifier keys |
+| `Ctrl+Alt+Shift+M` | Session menu, including clipboard sync and modifier keys |
 | `Ctrl+Alt+Shift+G` | Release or resume keyboard capture for local Windows shortcuts |
 | `Ctrl+Alt+Shift+P` | Move the pointer across all Mac displays, not only the one in the window (several displays, HEVC video; the Windows pointer stays at the window's center). Press again, release the keyboard, or switch windows to get the Windows pointer back |
-| **Match window** | Resizes the Mac virtual display to fit the window (2× Retina at ≥150% Windows scaling). Needs High-Performance mode, greyed out when the Mac refuses it; not available with **Mac's main display** |
-| **Fit / Actual size** | Scale desktop to window (default) or display 1:1 physical pixels with scrollbars |
+| **Resize freely** | Adjust width and height independently without changing the Mac's resolution |
+| **Lock window aspect ratio** | Switches to **Fit to window**. Drag any edge or corner to keep the window in proportion to the picture without changing the Mac's resolution. Set the default for new connections with a fixed resolution or the Mac's main display in **Settings → Display**. |
+| **Mac resolution follows window size** | Resizes the Mac virtual display to fit the window (2× Retina at ≥150% Windows scaling). Disabled when the Mac refuses High-Performance mode and hidden with **Mac's main display** |
+| **Fit to window / 1:1 pixels** | Show the whole picture (default) or view it pixel for pixel with scrollbars as needed. Choosing 1:1 unlocks the window aspect ratio and still allows the Mac's resolution to follow the window. |
 | **Modifier keys** | `Alt → Command, Win → Option` by position (default), or swap by key label |
 
 Launcher **Settings**: **Language** follows Windows (English, Simplified Chinese or Japanese) unless you pick one, and applies after a restart. The display and video settings apply to new connections: **Mac display** (`Match window`, 1080p, 1080p Retina 2×, 4K, or `Mac's main display` to show the Mac's existing main display without adding a virtual display, e.g. when another app manages the Mac's displays), **HEVC video** (on), **Color depth** (32-bit / 16-bit for RFB updates), and **Save connection metrics** (off; when on, writes per-second timing to `%LOCALAPPDATA%\OrchardScreen\metrics\` for bug reports, and **Copy last session summary** copies a text summary). **Screen pictures** (on) applies at once: while connected, it saves a picture of the Mac's screen, at most 640 × 400, every 30 seconds for its card; turning it off deletes them all. Audio plays on the default Windows multimedia device.
@@ -66,7 +68,7 @@ Launcher **Settings**: **Language** follows Windows (English, Simplified Chinese
 An x64 and arm64 app with the same launcher and settings, except connection metrics. HEVC 4:4:4 video is decoded in software, Mac audio plays through PulseAudio or PipeWire, and clipboard sync, drag-and-drop file copy and **Match window** work as on Windows. Differences:
 
 - The viewer's toolbar hides in full screen: `Ctrl+Alt+Shift+F` exits and `Ctrl+Alt+Shift+M` opens the menu.
-- The picture always fits the window; **Actual size** and `Ctrl+Alt+Shift+P` are Windows-only.
+- The picture always fits the window. **1:1 pixels**, **Lock window aspect ratio** and `Ctrl+Alt+Shift+P` are Windows-only.
 - The language follows `LANG`; Chinese and Japanese need a CJK font such as Noto Sans CJK.
 - A Mac image needs a PNG version, which screenshots and most apps provide.
 - Keys type the X keyboard layout's base and Shift levels; dead keys follow the US layout, and AltGr characters can't be typed yet.
