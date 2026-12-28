@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-28
+
 ### Added
 - Windows can keep the viewer window in proportion to the Mac's display when you drag an edge or corner
 
