@@ -488,7 +488,7 @@ public sealed partial class ViewerWindow : Window
     private void FocusRemote()
     {
         if (keyboardReleased || EndedOverlay.Visibility == Visibility.Visible) return;
-        if (Remote.IsLoaded) Remote.Focus(FocusState.Programmatic);
+        if (Remote.IsLoaded) Remote.FocusForInput(FocusState.Programmatic);
         else
         {
             void OnRemoteLoaded(object s, RoutedEventArgs e) { Remote.Loaded -= OnRemoteLoaded; FocusRemote(); }
@@ -521,12 +521,18 @@ public sealed partial class ViewerWindow : Window
 
     private void OnMenuOpened(object? sender, object e)
     {
-        Remote.StopDesktopPointer();
+        Remote.SuspendInput();
         hideTimer.Stop();
     }
+
     private void OnMenuClosed(object? sender, object e)
     {
-        // Disconnect closes the window from the menu; the menu then closes on a destroyed AppWindow.
+        // Let WinUI finish restoring focus to the flyout's owner before taking it back.
+        if (!closed) DispatcherQueue.TryEnqueue(ResumeAfterMenu);
+    }
+
+    private void ResumeAfterMenu()
+    {
         if (closed || DisplayFlyout.IsOpen || SessionMenu.IsOpen) return;
         hideTimer.Interval = TimeSpan.FromMilliseconds(250);
         if (IsFullScreen) hideTimer.Start();

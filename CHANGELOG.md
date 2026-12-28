@@ -10,6 +10,7 @@
 
 ### Fixed
 - Pause resolution matching when the Windows viewer is minimized and enforce the launcher's minimum window size
+- Restore keyboard input on Windows after closing the viewer's Display or session menu
 
 ## [0.4.6] - 2026-12-27
 

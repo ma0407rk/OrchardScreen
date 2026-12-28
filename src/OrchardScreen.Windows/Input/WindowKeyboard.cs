@@ -83,6 +83,10 @@ internal sealed class WindowKeyboard : IDisposable
 
     public bool IsForeground => GetForegroundWindow() == window;
 
+    // XAML focus can return while the flyout still owns the foreground. In that case Focus(true)
+    // couldn't install the hook, so the next click must take control instead of going to the Mac.
+    internal bool InControl(bool viewFocused, bool released) => viewFocused && !released && hook != 0;
+
     public static bool CapsLockOn => (GetKeyState(0x14) & 1) != 0;
 
     public static int WheelScrollLines => ReadWheelSetting(0x0068); // SPI_GETWHEELSCROLLLINES

@@ -338,14 +338,27 @@ public sealed partial class RemoteView : UserControl
         keyboard = new(hwnd, EnqueueKey, active =>
         {
             if (active) UpdateFocus();
-            else { keyboard?.Focus(false); Blur(); }
+            else SuspendInput();
         }, Blur) { CaptureSystemKeys = systemKeys, MouseInput = SampleDesktopPointer };
+        UpdateFocus();
+    }
+
+    internal void SuspendInput()
+    {
+        keyboard?.Focus(false);
+        Blur();
+    }
+
+    internal void FocusForInput(FocusState state)
+    {
+        Focus(state);
+        // Focusing the same element again doesn't raise GotFocus.
         UpdateFocus();
     }
 
     private void UpdateFocus()
     {
-        bool focused = XamlRoot is not null && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), this);
+        bool focused = ViewFocused;
         keyboard?.Focus(focused && !released);
         if (focused) keys.CapsLock = WindowKeyboard.CapsLockOn;
         if (!focused) { released = false; Blur(); }
@@ -406,8 +419,8 @@ public sealed partial class RemoteView : UserControl
         picture.ReleasePointerCaptures();
     }
 
-    /// <summary>The view has focus and the keyboard was not released with the local shortcut.</summary>
-    private bool InControl => !released && XamlRoot is not null && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), this);
+    private bool ViewFocused => XamlRoot is not null && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), this);
+    private bool InControl => keyboard?.InControl(ViewFocused, released) == true;
 
     private void RefreshRemoteCursor()
     {
@@ -472,8 +485,7 @@ public sealed partial class RemoteView : UserControl
             // A click that takes control back, even on the letterbox, only focuses the view.
             // The Mac pointer joins the local one so the next click lands where it is aimed.
             released = false;
-            Focus(FocusState.Pointer);
-            UpdateFocus();
+            FocusForInput(FocusState.Pointer);
             bool remote = inside && keyboard?.IsForeground == true && InControl;
             if (remote) sender.Queue.Add(InputMessage.Pointer(x, y, 0, move: true) with { Region = view.Region });
             ShowRemoteCursor(remote);
