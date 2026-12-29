@@ -16,6 +16,7 @@ public sealed partial class RfbSession
     private bool mediaOffered; // Last 0x1c was queued after the last 0x1d. Guarded by lifetime.
     private (int Audio, int Video)? announcedPorts;
     private bool awaitingSwitchAnnouncement;
+    private bool restartMediaOnLayout;
     private bool reofferRequested;
     private PresentationRegion offeredRegion; // Written by the reader and by retries; guarded by lifetime.
     private PresentationRegion OfferedRegion
@@ -100,6 +101,9 @@ public sealed partial class RfbSession
         lock (lifetime)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
+            // A handoff may have started while a retry was waiting for the
+            // previous framebuffer writes. Only the new layout may restart it.
+            if (retry && restartMediaOnLayout) return;
             if (ports is not { } requested)
                 created = new(MediaState.Unavailable, MediaEndReason.NoPorts);
             else
@@ -227,7 +231,7 @@ public sealed partial class RfbSession
     {
         // An outstanding resize already stopped UDP. In that case ReadLayout will
         // select the display on its reply and no additional resize is needed.
-        bool defer = options.CreateDisplay && ended.EndReason == MediaEndReason.ReceiveFailed &&
+        bool defer = UsesVirtualDisplay && ended.EndReason == MediaEndReason.ReceiveFailed &&
             (mediaOffered || PendingDisplayRequest() is not null);
         if (defer && mediaOffered) fallbackDisplayReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
         probeCombined = false;
@@ -236,7 +240,7 @@ public sealed partial class RfbSession
         {
             // Queue both writes under lifetime so a concurrent resize or retry sees the pending layout.
             var withdraw = io.Send("SetEncodings", Messages.SetEncodings(Encodings), CancellationToken.None);
-            if (options.CreateDisplay && mediaOffered && !defer)
+            if (UsesVirtualDisplay && mediaOffered && !defer)
                 withdraw = SentBoth(withdraw, SendResize(CurrentDisplayConfiguration(), CancellationToken.None));
             await withdraw;
             if (!defer) await SelectFramebufferDisplay(CancellationToken.None, resuming: true);
@@ -270,7 +274,7 @@ public sealed partial class RfbSession
     {
         lock (lifetime)
         {
-            if (!resuming && fallbackDisplayReady is not null) return default;
+            if (restartMediaOnLayout || !resuming && fallbackDisplayReady is not null) return default;
             if (displayLayout is not { HasMultipleDisplays: true } layout ||
                 media is { State: MediaState.Negotiating or MediaState.Active } || probeCombined)
                 return ValueTask.CompletedTask;
@@ -283,7 +287,9 @@ public sealed partial class RfbSession
     private int[] Encodings => [.. (Probe.Encodings ?? Messages.Encodings).Where(e => e != 0x3f2)];
 
     /// <summary>Starts a fresh offer on the current agent's UDP ports after framebuffer fallback.</summary>
-    public async Task<bool> RetryMediaAsync(CancellationToken ct)
+    public Task<bool> RetryMediaAsync(CancellationToken ct) => RetryMediaAsync(ct, afterSwitch: false);
+
+    private async Task<bool> RetryMediaAsync(CancellationToken ct, bool afterSwitch)
     {
         MediaSession previous;
         (int Audio, int Video) ports;
@@ -292,7 +298,7 @@ public sealed partial class RfbSession
         {
             ct.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(disposed, this);
-            if (!options.Media || IsMediaBusy || announcedPorts is not { } currentPorts ||
+            if (!options.Media || restartMediaOnLayout != afterSwitch || IsMediaBusy || announcedPorts is not { } currentPorts ||
                 media is not { State: MediaState.Failed } failed || failed.EndReason == MediaEndReason.BindFailed)
                 return false;
             // A retry can observe Failed before the failure callback has queued the stop request.
@@ -300,6 +306,9 @@ public sealed partial class RfbSession
             if (LayoutReplyPending) return false;
             previous = failed;
             ports = currentPorts;
+            // Clear the switch only when reserving its retry. A resize that won
+            // this lock first will give us another chance on its layout reply.
+            restartMediaOnLayout = false;
             retrySettled = new(TaskCreationOptions.RunContinuationsAsynchronously);
             // If no pixels or switch arrived, there is no 0x451 to wait for. The
             // new offer supersedes the old stream and its deferred stop.

@@ -25,6 +25,31 @@ public class ViewerConnectionTests
         await AssertDisposed(candidate);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CancellingAtThePromptOrWhileWaitingForApprovalReleasesTheAttempt(bool atPrompt)
+    {
+        await using var connection = new ViewerConnection();
+        await using var next = new RfbSession(new("host", "user"));
+        var choosing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = connection.ConnectAsync(next, async ct =>
+        {
+            var choice = await next.ChooseSession!(new("other", true, true, true), ct);
+            choosing.SetResult();
+            if (choice == SessionChoice.Cancel) Assert.True(ct.IsCancellationRequested);
+            await Task.Delay(Timeout.Infinite, ct);
+        }, _ => Assert.Fail("The Mac has not approved this session."),
+            (_, _) => Task.FromResult(atPrompt ? SessionChoice.Cancel : SessionChoice.Share));
+
+        await choosing.Task.WaitAsync(TestContext.Current.CancellationToken);
+        if (!atPrompt) connection.CancelConnect();
+        Assert.False(await pending);
+        Assert.Null(next.ChooseSession);
+        Assert.False(connection.IsConnecting);
+        await AssertDisposed(next);
+    }
+
     [Fact]
     public async Task TheLauncherTransfersOneSessionAndKeepsNoOwnershipAfterOpeningTheViewer()
     {

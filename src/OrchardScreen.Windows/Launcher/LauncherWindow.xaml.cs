@@ -31,7 +31,7 @@ public sealed partial class LauncherWindow : Window
     // from DataContext under NativeAOT.
     private readonly Dictionary<string, MacCard> cards = [];
     private Control? dialogFocus;
-    private ContentDialog? confirm; // The Forget question; WinUI shows one ContentDialog at a time.
+    private ContentDialog? confirm; // The Forget or session question; WinUI shows one ContentDialog at a time.
     private NavigationViewItem? lastPage;
     // The card to focus once it's laid out: the most recent Mac at launch, so Enter reconnects, or the focused card
     // after the cards were rebuilt.
@@ -495,7 +495,8 @@ public sealed partial class LauncherWindow : Window
             var placement = match ? ViewerPlacement.ForWindow(this) : (ViewerPlacement?)null;
             var desktop = settings.InitialSize(placement?.Desktop);
             return Connection.ConnectAsync(host, password, submitted, settings, desktop, SavePassword, DeletePicture,
-                (session, saved) => ((App)Application.Current).OpenViewer(session, saved, settings, desktop, placement));
+                (session, saved) => ((App)Application.Current).OpenViewer(session, saved, settings, desktop, placement),
+                (choices, ct) => ChooseSessionAsync(choices, host.User, fromDialog, ct));
         }
 
         void OpenedViewer()
@@ -511,6 +512,71 @@ public sealed partial class LauncherWindow : Window
 
         if (await ViewModel.RunLoginAsync(host, fromDialog, Connect, OpenedViewer) is { } failure)
             ShowFailure(failure);
+    }
+
+    private async Task<SessionChoice> ChooseSessionAsync(SessionChoices choices, string account, bool fromDialog, CancellationToken ct)
+    {
+        var choice = fromDialog ? await ChooseInLoginDialogAsync(choices, account, ct) : await ChooseInOwnDialogAsync(choices, account, ct);
+        if (choice == SessionChoice.Share && choices.RequiresApproval)
+            (fromDialog ? DialogBusyText : ConnectingText).Text = Strings.SessionWaiting;
+        return choice;
+    }
+
+    // WinUI can't open a second ContentDialog over the sign-in dialog, so the choice replaces the form inside it.
+    private async Task<SessionChoice> ChooseInLoginDialogAsync(SessionChoices choices, string account, CancellationToken ct)
+    {
+        ShowSessionPanel(true);
+        var asking = SessionPanel.AskAsync(choices, account, ct);
+        SessionPanel.UpdateLayout();
+        SessionPanel.Focus(FocusState.Programmatic);
+        try { return await asking; }
+        finally
+        {
+            if (!Connection.Stopping.IsCancellationRequested) ShowSessionPanel(false);
+        }
+    }
+
+    private void ShowSessionPanel(bool show)
+    {
+        SessionPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        LoginFields.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        LoginDialog.Title = show ? Strings.SessionTitle : ViewModel.LoginTitle;
+        LoginDialog.PrimaryButtonText = show ? "" : Strings.CommonConnect;
+        LoginDialog.DefaultButton = show ? ContentDialogButton.Close : ContentDialogButton.Primary;
+    }
+
+    private async Task<SessionChoice> ChooseInOwnDialogAsync(SessionChoices choices, string account, CancellationToken ct)
+    {
+        var panel = new SessionChoicePanel { Width = 440, IsTabStop = true };
+        var dialog = confirm = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Language = InterfaceText.Tag,
+            Title = Strings.SessionTitle,
+            Content = panel,
+            CloseButtonText = Strings.CommonCancel,
+            DefaultButton = ContentDialogButton.Close,
+        };
+        dialog.Opened += (_, _) => panel.Focus(FocusState.Programmatic);
+        dialog.Closing += (_, _) => panel.Cancel();
+        var asking = panel.AskAsync(choices, account, ct);
+        try
+        {
+            var shown = dialog.ShowAsync().AsTask();
+            var choice = await asking;
+            // A closed launcher takes its dialog along, and ShowAsync may then never return.
+            if (Connection.Stopping.IsCancellationRequested) return choice;
+            dialog.Hide();
+            // A rejected password opens the sign-in dialog next, which has to wait for this one to go.
+            await shown.WaitAsync(Connection.Stopping);
+            CancelButton.Focus(FocusState.Programmatic);
+            return choice;
+        }
+        finally
+        {
+            panel.Cancel();
+            confirm = null;
+        }
     }
 
     private static void SavePassword(SavedHost host, string? password, SavedHost? replaced)

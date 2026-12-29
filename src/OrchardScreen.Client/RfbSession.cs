@@ -117,6 +117,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         DesktopName = Messages.DesktopName(ServerNameField.Span);
         io.TraceRead("ServerInit", start);
         Report($"ServerInit {Framebuffer.Width}x{Framebuffer.Height} {format} name={DesktopName}");
+        await SelectSession(ct);
         // Capability 20 enables MiscStatus, including clipboard notifications.
         var info = Messages.ViewerInfo();
         await io.Send("ViewerInfo", info, ct).ConfigureAwait(false);
@@ -141,7 +142,7 @@ public sealed partial class RfbSession(ConnectionOptions options) : IAsyncDispos
         Count("encoding 0x44f");
         io.TraceRead("FramebufferUpdate (0x44f)", io.Received - 52);
         initialLayoutPending = true;
-        if (options.CreateDisplay)
+        if (UsesVirtualDisplay)
             await io.Send("SetDisplayConfiguration", DisplayConfiguration(InitialMode), ct);
         await io.Send("SetEncodings", Messages.SetEncodings(options.Media ? [0x3f2, .. Encodings] : Encodings), ct);
         var wanted = options.Depth == PixelDepth.Bits16 ? Messages.SetPixelFormat565 : Messages.SetPixelFormat;

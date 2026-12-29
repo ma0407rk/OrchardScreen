@@ -2,7 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+- Choose whether to share the current screen or log in to your own desktop when the Mac offers a choice
+- Apply Match window and fixed resolutions once your separate Mac desktop is ready
+
 ### Fixed
+- Restart video after a Mac user switch even when the main display stays the same size
 - Send the right Shift key to the Mac from Windows
 
 ## [0.4.7] - 2026-12-28

@@ -76,6 +76,18 @@
     <value>{0}との接続が切断されました。Macがスリープしたか、ネットワーク接続が切れたか、画面共有が停止した可能性があります。</value>
     <comment>{0} is the Mac's address. Shown after a working session disconnects.</comment>
   </data>
+  <data name="ErrorSessionDeclined" xml:space="preserve">
+    <value>{0}の画面共有リクエストは拒否されました。</value>
+    <comment>{0} is the Mac's address. Someone at the Mac turned down the request to share its screen.</comment>
+  </data>
+  <data name="ErrorSessionTimeout" xml:space="preserve">
+    <value>{0}の画面共有リクエストがタイムアウトしました。</value>
+    <comment>{0} is the Mac's address. The viewer timed out waiting for approval.</comment>
+  </data>
+  <data name="ErrorSessionUnavailable" xml:space="preserve">
+    <value>{0}で選択したセッションは利用できません。もう一度接続して、別の方法をお試しください。</value>
+    <comment>{0} is the Mac's address. The Mac didn't open the session the user chose.</comment>
+  </data>
   <data name="ErrorSignInUnavailable" xml:space="preserve">
     <value>{0}ではmacOS画面共有でのサインインが利用できません。画面共有がオンになっていること、およびこのポートをほかのVNCサーバが使用していないことを確認してください。</value>
     <comment>{0} is the Mac's address.</comment>
@@ -271,6 +283,46 @@
   <data name="LoginUsernameRequired" xml:space="preserve">
     <value>Macのユーザ名を入力してください。</value>
     <comment>Missing username.</comment>
+  </data>
+  <data name="SessionAskToShare" xml:space="preserve">
+    <value>画面の共有をリクエスト</value>
+    <comment>Choice when another user is logged in to the Mac, who has to approve first.</comment>
+  </data>
+  <data name="SessionAskToShareDescription" xml:space="preserve">
+    <value>Macを使用中の人が承認すると、その画面が表示されます。</value>
+    <comment>Describes SessionAskToShare.</comment>
+  </data>
+  <data name="SessionInUse" xml:space="preserve">
+    <value>このMacには{0}がログインしています。{1}として接続中です。</value>
+    <comment>{0} is the user logged in at the Mac. {1} is the account signing in from here.</comment>
+  </data>
+  <data name="SessionInUseUnknown" xml:space="preserve">
+    <value>このMacには別のユーザがログインしている可能性があります。{0}として接続中です。</value>
+    <comment>Used when the Mac doesn't name the logged-in user. {0} is the account signing in from here.</comment>
+  </data>
+  <data name="SessionLogIn" xml:space="preserve">
+    <value>自分のアカウントでログイン</value>
+    <comment>Choice to open the user's own desktop instead of sharing the screen.</comment>
+  </data>
+  <data name="SessionLogInDescription" xml:space="preserve">
+    <value>{0}専用の別のデスクトップを開きます。Macのログインウインドウで再度ログインが必要な場合があります。</value>
+    <comment>Describes SessionLogIn. {0} is the account signing in from here.</comment>
+  </data>
+  <data name="SessionShare" xml:space="preserve">
+    <value>画面を共有</value>
+    <comment>Choice when another user is logged in to the Mac and no approval is needed.</comment>
+  </data>
+  <data name="SessionShareDescription" xml:space="preserve">
+    <value>Macで使用中の画面をすぐに表示します。承認は不要です。</value>
+    <comment>Describes SessionShare.</comment>
+  </data>
+  <data name="SessionTitle" xml:space="preserve">
+    <value>接続方法を選択</value>
+    <comment>Dialog title. The choices are sharing the screen and logging in to a separate desktop.</comment>
+  </data>
+  <data name="SessionWaiting" xml:space="preserve">
+    <value>Macでの承認を待っています…</value>
+    <comment>Shown after SessionAskToShare until the person at the Mac responds.</comment>
   </data>
   <data name="SettingsAbout" xml:space="preserve">
     <value>情報</value>

@@ -76,7 +76,7 @@ internal sealed partial class ViewerViewModel : ObservableObject
         bool enabled = !Refused(media);
         if (Match.Enabled == enabled) return;
         Match = Match with { Enabled = enabled };
-        if (!enabled && Match.Checked) MatchRefused?.Invoke();
+        if (!enabled && Match.Visible && Match.Checked) MatchRefused?.Invoke();
     }
 
     public void Attach(RfbSession session, DesktopSize desktop, bool allowResize, bool fitFirstLayout,
@@ -86,7 +86,9 @@ internal sealed partial class ViewerViewModel : ObservableObject
         this.stopping = stopping;
         attached = session;
         resolution = new(desktop);
-        Match = new(allowResize, true, allowResize && Match.Checked);
+        bool sharing = session.SelectedSession == SessionChoice.Share;
+        fitFirstLayout |= sharing;
+        Match = new(allowResize && !sharing, true, allowResize && Match.Checked);
 
         void Dispatch(Action update) => post(() =>
         {
@@ -178,6 +180,12 @@ internal sealed partial class ViewerViewModel : ObservableObject
     private async void SendResize()
     {
         if (!Match.Active || attached is not { } session || stopping.IsCancellationRequested) return;
+        if (resolution.Desired is { } target && session.DeferDisplaySize(new(target.RenderWidth, target.RenderHeight,
+            target.LogicalWidth, target.LogicalHeight)))
+        {
+            resolution.Deferred(target);
+            return;
+        }
         if (resolution.TakeRequest(session.IsMediaBusy || session.DisplayRequestPending) is not { } size) return;
         ResizeExpected?.Invoke();
         try

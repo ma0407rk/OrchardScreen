@@ -22,6 +22,20 @@ public class DesktopSizeTests
     }
 
     [Fact]
+    public void LoginWindowChangesDoNotRepeatTheDeferredResizeAfterTheMacRoundsItsSize()
+    {
+        var state = new WindowResolution(new(1920, 1080, 1920, 1080));
+        state.Desired = new(1300, 740, 1300, 740);
+        Assert.NotNull(state.TakeRequest(false));
+        state.Desired = new(1510, 850, 1510, 850);
+        state.Deferred(state.Desired.Value);
+        state.Confirm(new(1504, 848, 1504, 848));
+        Assert.Null(state.TakeRequest(false));
+        state.Desired = new(1200, 800, 1200, 800);
+        Assert.Equal(state.Desired, state.TakeRequest(false));
+    }
+
+    [Fact]
     public async Task MatchWindowConfirmsTheSessionDisplayInsteadOfTheCombinedDesktop()
     {
         var layout = new DisplayLayout(3626, 1200, 7252, 2400, uint.MaxValue, 0,

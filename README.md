@@ -45,6 +45,13 @@ The installed and portable Windows versions share settings and saved passwords f
 
 Unsigned Windows builds may trigger SmartScreen. Verify the download against `SHA256SUMS.txt`, then choose **More info → Run anyway** if prompted. Allow inbound UDP if Windows Firewall prompts.
 
+## When someone else is using the Mac
+
+If the Mac asks which desktop to open, OrchardScreen shows the options it allows.
+
+- **Share the screen** opens the desktop the other person is using. If you see **Ask to share the screen**, they need to approve your request on the Mac. Sharing keeps their existing displays and hides **Match window**.
+- **Log in as yourself** opens your own desktop. You may need to sign in again at the Mac login window. **Match window** applies the latest window size once your desktop is ready. Fixed resolutions also wait until then.
+
 ## Windows usage
 
 In the launcher, **All Macs** lists each Mac once, with a green dot when it's on the network now. Open **Display** on the viewer's title bar or full-screen toolbar to choose how the window resizes and how the picture scales. Other session options are in the **…** menu.
@@ -78,11 +85,11 @@ An x64 and arm64 app with the same launcher and settings, except connection metr
 
 | Layer | Mechanism |
 |---|---|
-| Login | macOS native Screen Sharing auth (security type 33): 4096-bit SRP-6a with PBKDF2-SHA-512 mutual proof. Legacy VNC password auth is never used, and your password is never sent over the network |
+| Login | macOS native Screen Sharing auth (security type 33): 4096-bit SRP-6a with PBKDF2-SHA-512 mutual proof. OrchardScreen never uses legacy VNC password auth or forwards your password during authentication or desktop selection. Anything you type at the remote login window travels as encrypted keyboard input |
 | TCP session | Apple's encrypted record layer (AES-128-CBC with sequence numbers and SHA-1 integrity checks) protects screen updates, input, clipboard sync, file transfers and media key exchange |
 | Video & audio | High-Performance UDP streams use SRTP / SRTCP (AES-256-CTR with HMAC-SHA1-80 tags and replay protection), keyed over the encrypted TCP session |
 
-There is no outer TLS layer or host key pinning: the initial handshake and `ServerInit` metadata (such as desktop name and initial size) are unencrypted, and Apple's TCP record layer predates modern AEAD ciphers. Do not expose port 5900 directly to the internet; on untrusted networks such as hotel Wi-Fi, connect over **Tailscale**, **WireGuard** or another VPN.
+There is no outer TLS layer or host key pinning: the initial handshake and desktop selection (including the name of the user at the Mac) take place before encryption starts, and Apple's TCP record layer predates modern AEAD ciphers. Do not expose port 5900 directly to the internet; on untrusted networks such as hotel Wi-Fi, connect over **Tailscale**, **WireGuard** or another VPN.
 
 OrchardScreen stores settings, connection history, optional screen pictures and connection metrics only in your local app data folder. Saved passwords go to Windows Credential Manager or the Linux desktop keyring. OrchardScreen sends no telemetry and does not connect to third-party servers.
 

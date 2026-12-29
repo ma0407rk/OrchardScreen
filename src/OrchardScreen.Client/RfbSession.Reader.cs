@@ -86,7 +86,7 @@ public sealed partial class RfbSession
         if (command == 0x11)
         {
             UserSessionChanged?.Invoke();
-            await RestoreVirtualDisplay(ct).ConfigureAwait(false);
+            await SwitchSession(ct).ConfigureAwait(false);
         }
     }
 

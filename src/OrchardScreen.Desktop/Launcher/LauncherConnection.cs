@@ -18,7 +18,8 @@ internal sealed class LauncherConnection : IAsyncDisposable
     public Task<bool> ConnectAsync(SavedHost host, string password,
         (bool RememberPassword, SavedHost? ReplacedHost) submitted, Settings settings, DesktopSize desktop,
         Action<SavedHost, string?, SavedHost?> savePassword, Action<SavedHost> deletePicture,
-        Action<RfbSession, SavedHost> openViewer)
+        Action<RfbSession, SavedHost> openViewer,
+        Func<SessionChoices, CancellationToken, Task<SessionChoice>>? chooseSession = null)
     {
         var next = new RfbSession(settings.CreateConnectionOptions(host, desktop));
         return OpenAsync(next, ct => next.ConnectAsync(_ => ValueTask.FromResult<string?>(password), ct),
@@ -34,13 +35,14 @@ internal sealed class LauncherConnection : IAsyncDisposable
                     deletePicture(previous);
                 }
                 openViewer(session, saved);
-            }, () => SettingsStore.Update(s => s.WithConnection(DateOnly.FromDateTime(DateTime.Now))));
+            }, () => SettingsStore.Update(s => s.WithConnection(DateOnly.FromDateTime(DateTime.Now))), chooseSession);
     }
 
     internal async Task<bool> OpenAsync(RfbSession next, Func<CancellationToken, Task> connect,
-        Action<RfbSession> openViewer, Action recordUsage)
+        Action<RfbSession> openViewer, Action recordUsage,
+        Func<SessionChoices, CancellationToken, Task<SessionChoice>>? chooseSession = null)
     {
-        if (!await pending.ConnectAsync(next, connect, openViewer)) return false;
+        if (!await pending.ConnectAsync(next, connect, openViewer, chooseSession)) return false;
         // The viewer now owns the session. A local usage counter is optional.
         try { recordUsage(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }

@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using OrchardScreen.Client;
 using OrchardScreen.Desktop.Hosts;
 using OrchardScreen.Desktop.Resources;
+using OrchardScreen.Desktop.Sessions;
 
 namespace OrchardScreen.Desktop;
 
@@ -16,6 +18,9 @@ internal static class Errors
         OperationCanceledException => string.Format(CultureInfo.CurrentCulture, Strings.ErrorTimeout, host.Address),
         SocketException => string.Format(CultureInfo.CurrentCulture, Strings.ErrorUnreachable, host.Address),
         NotSupportedException => string.Format(CultureInfo.CurrentCulture, Strings.ErrorSignInUnavailable, host.Address),
+        ShareApprovalTimeoutException => string.Format(CultureInfo.CurrentCulture, Strings.ErrorSessionTimeout, host.Address),
+        SessionSelectionException selection => string.Format(CultureInfo.CurrentCulture,
+            selection.Declined ? Strings.ErrorSessionDeclined : Strings.ErrorSessionUnavailable, host.Address),
         EndOfStreamException or IOException => string.Format(CultureInfo.CurrentCulture, Strings.ErrorConnectionEnded, host.Address),
         _ => string.Format(CultureInfo.CurrentCulture, Strings.ErrorConnect, host.Address, error.GetType().Name, error.Message),
     };

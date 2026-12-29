@@ -364,7 +364,7 @@ public sealed partial class ViewerWindow : Window
                 {
                     EndedOverlay.Visibility = Visibility.Collapsed;
                     Start(session, settings, desktop);
-                });
+                }, ChooseSessionAsync);
         }
         catch (Exception error)
         {
@@ -377,6 +377,29 @@ public sealed partial class ViewerWindow : Window
             // Also after Cancel, which ends the attempt without an error.
             if (!connection.Stopping.IsCancellationRequested && EndedOverlay.Visibility == Visibility.Visible) SetReconnecting(false);
         }
+    }
+
+    // Cancel stays in place below the choices and ends the attempt through its token.
+    private async Task<SessionChoice> ChooseSessionAsync(SessionChoices choices, CancellationToken ct)
+    {
+        ShowSessionPanel(true);
+        EndedTitle.Text = Strings.SessionTitle;
+        CloseButton.Focus(FocusState.Programmatic);
+        var choice = await SessionPanel.AskAsync(choices, host.User, ct);
+        if (closed) return SessionChoice.Cancel;
+        ShowSessionPanel(false);
+        EndedTitle.Text = choice == SessionChoice.Share && choices.RequiresApproval
+            ? Strings.SessionWaiting
+            : ViewerText.Reconnecting(host.DisplayName);
+        CloseButton.Focus(FocusState.Programmatic);
+        return choice;
+    }
+
+    private void ShowSessionPanel(bool show)
+    {
+        SessionPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        ReconnectButton.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        ReconnectBusy.IsActive = !show;
     }
 
     /// <summary>Cancels a reconnect, or closes this Mac's window and returns to the launcher.</summary>

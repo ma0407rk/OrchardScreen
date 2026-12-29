@@ -13,6 +13,25 @@ public sealed partial class RfbSession
     private bool LayoutReplyPending => initialLayoutPending || layoutRequests.Any(request => request.ResizeTime.HasValue);
     public bool DisplayRequestPending { get { lock (lifetime) return fallbackDisplayReady is not null || LayoutReplyPending; } }
 
+    // An independently signed-in user starts on the Mac's existing display. Creating
+    // one on the login window can leave the next agent with no displays.
+    private bool independentDesktop;
+    private Messages.Mode? independentSize;
+    private bool UsesVirtualDisplay => options.CreateDisplay && (SelectedSession is null || independentDesktop);
+
+    // Window changes can coalesce even while video negotiation or an initial
+    // layout blocks the normal resize queue. There is no reply to wait for yet.
+    internal bool DeferDisplaySize(Messages.Mode size)
+    {
+        if (SelectedSession != SessionChoice.LogIn || !options.CreateDisplay) return false;
+        lock (lifetime)
+        {
+            if (independentDesktop) return false;
+            independentSize = size;
+            return true;
+        }
+    }
+
     private Messages.Mode InitialMode => new(options.RenderWidth ?? options.LogicalWidth,
         options.RenderHeight ?? options.LogicalHeight, options.LogicalWidth, options.LogicalHeight);
 
@@ -27,13 +46,50 @@ public sealed partial class RfbSession
             ?? DisplayConfiguration(new(region.Pixels.Width, region.Pixels.Height, region.LogicalWidth, region.LogicalHeight));
     }
 
+    private async ValueTask SwitchSession(CancellationToken ct)
+    {
+        if (SelectedSession is null && options.CreateDisplay)
+        {
+            await RestoreVirtualDisplay(ct);
+            return;
+        }
+
+        // The new agent owns the display IDs and may reuse the exact same geometry.
+        // Keep RFB running until its layout arrives, then offer video on its ports.
+        MediaSession? previous;
+        lock (lifetime)
+        {
+            if (disposed) return;
+            independentDesktop = false;
+            CancelLayoutRequests();
+            ReleaseFallbackDisplay();
+            initialLayoutPending = false;
+            selectedDisplayId = null;
+            videoTarget = null;
+            // A second switch can supersede the first agent's ports before
+            // its layout or resize reply has arrived. The stream is already stopped.
+            if (restartMediaOnLayout)
+            {
+                awaitingSwitchAnnouncement = true;
+                return;
+            }
+            previous = media;
+            if (previous is null || previous.State is not (MediaState.Active or MediaState.Negotiating) &&
+                !previous.IsTransientFailure) return;
+            awaitingSwitchAnnouncement = restartMediaOnLayout = true;
+        }
+        previous.Stop("The Mac changed sessions.");
+        await ResumeFramebuffer(previous).WaitAsync(ct);
+        if (retrySettled is { } retry) await retry.Task.WaitAsync(ct);
+    }
+
     // Screen Sharing reconfigures the virtual display on the new agent even at the same size.
     // Its 0x451 reply then drives a fresh media offer through the normal resize path.
     private ValueTask RestoreVirtualDisplay(CancellationToken ct)
     {
         lock (lifetime)
         {
-            if (disposed || !options.CreateDisplay || media is not { } stream) return default;
+            if (disposed || media is not { } stream) return default;
             // The old agent may close its UDP port or miss the fallback configuration before the switch.
             if (stream.State is not (MediaState.Active or MediaState.Negotiating) &&
                 !stream.IsTransientFailure && PendingDisplayRequest() is null) return default;
@@ -54,7 +110,7 @@ public sealed partial class RfbSession
         CancellationToken ct = default)
     {
         EnsureReady();
-        if (!options.CreateDisplay) return;
+        if (!options.CreateDisplay || SelectedSession == SessionChoice.Share) return;
         var mode = new Messages.Mode(renderWidth, renderHeight, logicalWidth, logicalHeight);
         var message = Messages.DynamicDisplayConfiguration(mode, Probe.Rotations);
         ct.ThrowIfCancellationRequested();
@@ -65,6 +121,11 @@ public sealed partial class RfbSession
             lock (lifetime)
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
+                if (SelectedSession == SessionChoice.LogIn)
+                {
+                    independentSize = mode;
+                    if (!independentDesktop) return;
+                }
                 settling = retrySettled?.Task ?? fallbackDisplayReady?.Task;
                 if (settling == null) sending = SendResize(message, ct);
             }
@@ -161,7 +222,26 @@ public sealed partial class RfbSession
         var layout = Metadata.Layout(await Blob16(ct), area);
         // A layout without usable geometry still rearms and settles requests below.
         bool adopted = layout is { Width: > 0, Height: > 0, LogicalWidth: > 0, LogicalHeight: > 0 };
+        // Check the records from this message before inheriting previous display IDs.
+        // DisplayInfo2 global flags: console (4), locked (8), login window (16).
+        bool configureDesktop = false;
         bool replaced = false;
+        if (SelectedSession == SessionChoice.LogIn && options.CreateDisplay)
+        {
+            lock (lifetime)
+            {
+                // A size-less resize reply still confirms the request on the
+                // existing desktop. It cannot establish a new desktop by itself.
+                if ((layout.Flags & 0x1c) != 0 || !adopted && reply?.Value.Configuration == null)
+                {
+                    independentDesktop = false;
+                    ReleaseFallbackDisplay();
+                }
+                else if (adopted && layout.Displays.Count > 0 && !independentDesktop &&
+                         media is not { State: MediaState.Unavailable })
+                    configureDesktop = true;
+            }
+        }
         if (adopted)
         {
             uint? previousDisplay;
@@ -212,12 +292,22 @@ public sealed partial class RfbSession
         if (reply?.Value is { Configuration: not null } resize &&
             (media is { State: MediaState.Active } || resize.RestoringSession && media is { State: MediaState.Negotiating }))
             reofferRequested = true;
-        await ReofferIfChanged(ct);
+        if (!configureDesktop) await ReofferIfChanged(ct);
+        ValueTask configure = default;
+        bool restart;
         lock (lifetime)
         {
             if (initialLayout) initialLayoutPending = false;
             if (reply?.List != null) layoutRequests.Remove(reply);
+            if (configureDesktop && !disposed)
+            {
+                independentDesktop = true;
+                configure = SendResize(DisplayConfiguration(independentSize ?? InitialMode), ct, restoringSession: true);
+            }
+            restart = restartMediaOnLayout && (adopted || independentDesktop) && !LayoutReplyPending;
         }
+        await configure;
+        if (restart) await RetryMediaAsync(ct, afterSwitch: true);
         reply?.Value.Confirmation?.TrySetResult(layout);
         if (adopted) LayoutChanged?.Invoke(layout);
         MediaOrDisplaySettled?.Invoke();

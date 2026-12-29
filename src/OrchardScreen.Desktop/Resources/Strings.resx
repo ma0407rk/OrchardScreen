@@ -76,6 +76,18 @@
     <value>The connection to {0} ended. The Mac may have gone to sleep, lost its network, or stopped Screen Sharing.</value>
     <comment>{0} is the Mac's address. Shown after a working session disconnects.</comment>
   </data>
+  <data name="ErrorSessionDeclined" xml:space="preserve">
+    <value>The request to share the screen of {0} was declined.</value>
+    <comment>{0} is the Mac's address. Someone at the Mac turned down the request to share its screen.</comment>
+  </data>
+  <data name="ErrorSessionTimeout" xml:space="preserve">
+    <value>The request to share the screen on {0} timed out.</value>
+    <comment>{0} is the Mac's address. The viewer timed out waiting for approval.</comment>
+  </data>
+  <data name="ErrorSessionUnavailable" xml:space="preserve">
+    <value>The session you chose on {0} isn't available. Connect again to try another option.</value>
+    <comment>{0} is the Mac's address. The Mac didn't open the session the user chose.</comment>
+  </data>
   <data name="ErrorSignInUnavailable" xml:space="preserve">
     <value>{0} doesn't offer macOS Screen Sharing sign-in. Check that Screen Sharing is on, and that no other VNC server uses this port.</value>
     <comment>{0} is the Mac's address.</comment>
@@ -271,6 +283,46 @@
   <data name="LoginUsernameRequired" xml:space="preserve">
     <value>Enter your Mac username.</value>
     <comment>Missing username.</comment>
+  </data>
+  <data name="SessionAskToShare" xml:space="preserve">
+    <value>Ask to share the screen</value>
+    <comment>Choice when another user is logged in to the Mac, who has to approve first.</comment>
+  </data>
+  <data name="SessionAskToShareDescription" xml:space="preserve">
+    <value>Shows the screen in use on the Mac, once the person there approves.</value>
+    <comment>Describes SessionAskToShare.</comment>
+  </data>
+  <data name="SessionInUse" xml:space="preserve">
+    <value>{0} is logged in to this Mac. You're connecting as {1}.</value>
+    <comment>{0} is the user logged in at the Mac. {1} is the account signing in from here.</comment>
+  </data>
+  <data name="SessionInUseUnknown" xml:space="preserve">
+    <value>Another user may be logged in to this Mac. You're connecting as {0}.</value>
+    <comment>Used when the Mac doesn't name the logged-in user. {0} is the account signing in from here.</comment>
+  </data>
+  <data name="SessionLogIn" xml:space="preserve">
+    <value>Log in as yourself</value>
+    <comment>Choice to open the user's own desktop instead of sharing the screen.</comment>
+  </data>
+  <data name="SessionLogInDescription" xml:space="preserve">
+    <value>Opens a separate desktop for {0}. You may need to log in again in the Mac's login window.</value>
+    <comment>Describes SessionLogIn. {0} is the account signing in from here.</comment>
+  </data>
+  <data name="SessionShare" xml:space="preserve">
+    <value>Share the screen</value>
+    <comment>Choice when another user is logged in to the Mac and no approval is needed.</comment>
+  </data>
+  <data name="SessionShareDescription" xml:space="preserve">
+    <value>Shows the screen in use on the Mac right away, without asking for approval.</value>
+    <comment>Describes SessionShare.</comment>
+  </data>
+  <data name="SessionTitle" xml:space="preserve">
+    <value>Choose how to connect</value>
+    <comment>Dialog title. The choices are sharing the screen and logging in to a separate desktop.</comment>
+  </data>
+  <data name="SessionWaiting" xml:space="preserve">
+    <value>Waiting for approval on the Mac…</value>
+    <comment>Shown after SessionAskToShare until the person at the Mac responds.</comment>
   </data>
   <data name="SettingsAbout" xml:space="preserve">
     <value>About</value>

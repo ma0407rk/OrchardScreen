@@ -21,6 +21,8 @@ internal sealed class Transport(Stream network, Action<string>? trace) : IDispos
     internal long RecordArrived { get; private set; }
     internal bool HasPending => !pending.IsEmpty;
 
+    internal ValueTask WaitForInputAsync(CancellationToken ct) => EnsureWireAsync(1, ct);
+
     private async ValueTask EnsureWireAsync(int needed, CancellationToken ct)
     {
         if (rxEnd - rxPos >= needed) return;

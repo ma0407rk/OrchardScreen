@@ -20,18 +20,23 @@ public class MediaNegotiationTests
         public RfbSession Session { get; private set; } = null!;
 
         public static async Task<Fixture> Connect(bool media, CancellationToken ct, bool createDisplay = true,
-            bool dynamicResolution = false)
+            bool dynamicResolution = false, SessionChoice? choice = null)
         {
             var fixture = new Fixture { ct = ct };
-            await fixture.Start(media, createDisplay, dynamicResolution);
+            await fixture.Start(media, createDisplay, dynamicResolution, choice);
             return fixture;
         }
 
-        private async Task Start(bool media, bool createDisplay, bool dynamicResolution)
+        private async Task Start(bool media, bool createDisplay, bool dynamicResolution, SessionChoice? choice)
         {
             listener.Start();
             Session = new RfbSession(new("127.0.0.1", "fixture", ((IPEndPoint)listener.LocalEndpoint).Port,
                 Media: media, CreateDisplay: createDisplay, DynamicResolution: dynamicResolution));
+            if (choice.HasValue) Session.ChooseSession = async (_, _) =>
+            {
+                await Task.Yield();
+                return choice.Value;
+            };
             var connecting = Session.ConnectAsync(_ => ValueTask.FromResult<string?>("fixture"), ct);
             peer = await listener.AcceptTcpClientAsync(ct);
             stream = peer.GetStream();
@@ -41,12 +46,19 @@ public class MediaNegotiationTests
             var rekey = Relay.RekeyBody(wrap);
             byte[] init = Convert.FromHexString("000200012018000100FF00FF00FF10080000000000000000");
             byte[] rekeyHeader = Convert.FromHexString("0000000100000000000000000000044F");
+            if (choice.HasValue)
+            {
+                await stream.WriteAsync(SessionSelectionTests.Prompt(5), ct);
+                var selection = await Type33Server.Read(stream, 74, ct);
+                Assert.Equal(choice == SessionChoice.Share ? 0 : 2, selection[8]);
+                init = SessionSelectionTests.Result();
+            }
             await stream.WriteAsync((byte[])[.. init, .. rekeyHeader, .. rekey], ct);
             Assert.Equal((byte[])[.. Messages.ViewerInfo(), .. Messages.Encryption1, .. Messages.Encryption2], await Type33Server.Read(stream, 86, ct));
             records = new RecordLayer(wrap);
             records.Install(rekey);
             await connecting;
-            if (createDisplay) Assert.Equal(0x1d, (await Next())[0]);
+            if (createDisplay && !choice.HasValue) Assert.Equal(0x1d, (await Next())[0]);
             Assert.Equal(Messages.SetEncodings(media ? [0x3f2, .. Messages.Encodings] : Messages.Encodings), await Next());
             Assert.Equal(3, (await Next())[0]);
             Assert.Equal(9, (await Next())[0]);
@@ -552,6 +564,151 @@ public class MediaNegotiationTests
         else Assert.Null(session.Media);
     }
 
+    private static DisplayLayout OffConsole(uint flags = 1, uint id = 110) =>
+        new(1920, 1080, 1920, 1080, uint.MaxValue, flags,
+            [new(id, new(0, 0, 1920, 1080), new(0, 0, 1920, 1080), 1)]);
+
+    [Fact(Timeout = 5000)]
+    public async Task SeparateDesktopDefersAllResizesUntilAUsableOffConsoleLayout()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(false, ct, dynamicResolution: true, choice: SessionChoice.LogIn);
+        await fixture.Layout(OffConsole(0x11));
+        await fixture.Session.SetDisplaySizeAsync(1400, 900, 1400, 900, ct);
+        await fixture.Layout(OffConsole(9));
+        await fixture.Layout(OffConsole(5));
+        await fixture.Layout(); // Short layout without flags or display records.
+        await fixture.Session.SetDisplaySizeAsync(3200, 2000, 1600, 1000, ct);
+        await fixture.AssertNoQueuedRequests();
+        await fixture.Layout(OffConsole());
+        Assert.Equal(Messages.DynamicDisplayConfiguration(new(3200, 2000, 1600, 1000)), await fixture.Next());
+        await fixture.Layout(OffConsole());
+        await fixture.AssertNoQueuedRequests();
+        await fixture.Session.SetDisplaySizeAsync(1280, 720, 1280, 720, ct);
+        Assert.Equal(Messages.DynamicDisplayConfiguration(new(1280, 720, 1280, 720)), await fixture.Next());
+        await fixture.Layout(OffConsole());
+        await fixture.AssertNoQueuedRequests();
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task ARefusedHighPerformanceSessionKeepsTheMacsDisplayAfterLogin()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct, dynamicResolution: true, choice: SessionChoice.LogIn);
+        await fixture.Layout();
+        await fixture.Media([0, 2, 0, 1]);
+        await fixture.Fallback(expectResize: false);
+        await fixture.Status(0x11);
+        await fixture.Layout(OffConsole());
+        await fixture.Session.SetDisplaySizeAsync(1280, 720, 1280, 720, ct);
+        await fixture.AssertNoQueuedRequests();
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task SeparateDesktopRestoresTheLastSizeOnlyAfterUnlock()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(false, ct, dynamicResolution: true, choice: SessionChoice.LogIn);
+        var session = fixture.Session;
+        await fixture.Layout(OffConsole());
+        Assert.Equal(Messages.DynamicDisplayConfiguration(new(1920, 1080, 1920, 1080)), await fixture.Next());
+        await fixture.Layout(OffConsole());
+        await session.SetDisplaySizeAsync(1300, 780, 1300, 780, ct);
+        Assert.Equal(0x1d, (await fixture.Next())[0]);
+        await fixture.Status(0x11); // Old agent did not acknowledge the resize.
+        await fixture.Layout(OffConsole(9));
+        Assert.False(session.DisplayRequestPending);
+        Assert.True(session.DeferDisplaySize(new(2400, 1600, 1200, 800)));
+        Assert.True(session.DeferDisplaySize(new(2880, 1800, 1440, 900)));
+        await fixture.Layout(OffConsole(0x11));
+        await fixture.AssertNoQueuedRequests();
+        await fixture.Layout(OffConsole());
+        Assert.Equal(Messages.DynamicDisplayConfiguration(new(2880, 1800, 1440, 900)), await fixture.Next());
+        Assert.False(session.DeferDisplaySize(new(1280, 720, 1280, 720)));
+        await fixture.Layout(OffConsole());
+        await fixture.AssertNoQueuedRequests();
+    }
+
+    [Fact(Timeout = 5000)]
+    public async Task EmptyResizeReplyKeepsTheIndependentDesktopResizable()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(false, ct, dynamicResolution: true, choice: SessionChoice.LogIn);
+        await fixture.Layout(OffConsole());
+        Assert.Equal(0x1d, (await fixture.Next())[0]);
+        await fixture.Update(0x451, [0, 5, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 1]);
+        Assert.Equal(Messages.AutoUpdate(1920, 1080), await fixture.Next());
+        Assert.Equal(Messages.FrameRequest(1920, 1080), await fixture.Next());
+        Assert.False(fixture.Session.DeferDisplaySize(new(1280, 720, 1280, 720)));
+        await fixture.Session.SetDisplaySizeAsync(1280, 720, 1280, 720, ct);
+        Assert.Equal(Messages.DynamicDisplayConfiguration(new(1280, 720, 1280, 720)), await fixture.Next());
+    }
+
+    [Theory(Timeout = 10000)]
+    [InlineData(SessionChoice.LogIn, false, true, true)]
+    [InlineData(SessionChoice.LogIn, true, true, true)]
+    [InlineData(null, false, true)]
+    [InlineData(SessionChoice.Share, true, false)]
+    [InlineData(SessionChoice.LogIn, false, true)]
+    [InlineData(SessionChoice.LogIn, true, true)]
+    [InlineData(SessionChoice.LogIn, true, false)]
+    public async Task SessionHandoffResumesVideoAtTheSameSize(SessionChoice? choice, bool createDisplay,
+        bool newPorts, bool secondSwitch = false)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = await Fixture.Connect(true, ct, createDisplay, dynamicResolution: true, choice: choice);
+        var session = fixture.Session;
+        var announcement = Announcement();
+        await fixture.Layout(OffConsole(choice == SessionChoice.Share ? 5u : 0x11u));
+        await fixture.Media(announcement);
+        var first = await fixture.Next();
+        Assert.Equal(0x1c, first[0]);
+        await fixture.Media(Answer);
+        using var mac = new UdpClient(AddressFamily.InterNetwork);
+        await fixture.Picture(mac, first, 20);
+        var old = session.Media!;
+        await session.SetDisplaySizeAsync(1520, 960, 1520, 960, ct);
+        await fixture.AssertNoQueuedRequests();
+        await fixture.Status(0x11);
+        Assert.Equal(Messages.SetEncodings(Messages.Encodings), await fixture.Next());
+        Assert.Equal(Messages.AutoUpdate(1920, 1080), await fixture.Next());
+        Assert.Equal(Messages.FrameRequest(1920, 1080), await fixture.Next());
+        if (newPorts)
+        {
+            announcement = Announcement();
+            await fixture.Media(announcement);
+            Assert.Equal(Messages.FrameRequest(1920, 1080), await fixture.Next());
+        }
+        if (secondSwitch)
+        {
+            if (createDisplay)
+            {
+                await fixture.Layout(OffConsole());
+                Assert.Equal(0x1d, (await fixture.Next())[0]);
+            }
+            // Another switch before the first agent has finished answering.
+            await fixture.Status(0x11);
+            announcement = Announcement();
+            await fixture.Media(announcement);
+            Assert.Equal(Messages.FrameRequest(1920, 1080), await fixture.Next());
+        }
+        var desktop = OffConsole(choice == SessionChoice.Share ? 5u : 1u, 120);
+        await fixture.Layout(desktop);
+        if (choice == SessionChoice.LogIn && createDisplay)
+        {
+            Assert.Equal(Messages.DynamicDisplayConfiguration(new(1520, 960, 1520, 960)), await fixture.Next());
+            await fixture.Layout(desktop);
+        }
+        Assert.Equal(Messages.SetEncodings([0x3f2, .. Messages.Encodings]), await fixture.Next());
+        var second = await fixture.Next();
+        Assert.Equal(0x1c, second[0]);
+        Assert.True(old.IsDisposed);
+        Assert.Equal((Wire.U16(announcement, 8), Wire.U16(announcement, 14)), session.Media!.Ports);
+        await fixture.Media(Answer);
+        await fixture.Picture(mac, second, 40);
+        await fixture.AssertNoQueuedRequests();
+    }
+
     [Theory(Timeout = 10000)]
     [InlineData(false)]
     [InlineData(true)]
@@ -597,7 +754,7 @@ public class MediaNegotiationTests
 
     [Theory(Timeout = 5000)]
     [InlineData(false, true, false)]
-    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
     [InlineData(true, true, true)]
     public async Task UserSessionChangePreservesRfbAndMainDisplayModes(bool video, bool createDisplay, bool stopped)
     {

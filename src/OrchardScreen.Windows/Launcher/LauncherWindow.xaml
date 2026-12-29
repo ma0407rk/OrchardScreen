@@ -362,7 +362,10 @@
     <ContentDialog x:Name="LoginDialog" Title="{x:Bind ViewModel.LoginTitle, Mode=OneWay}"
                    Grid.RowSpan="2" PrimaryButtonText="{x:Bind res:Strings.CommonConnect}" CloseButtonText="{x:Bind res:Strings.CommonCancel}"
                    DefaultButton="Primary" PrimaryButtonClick="OnDialogConnect" Closing="OnDialogClosing">
-      <StackPanel Width="440" Spacing="12">
+      <Grid Width="440">
+      <!-- Takes the form's place while the Mac waits for a choice; the form keeps what was typed. -->
+      <local:SessionChoicePanel x:Name="SessionPanel" IsTabStop="True" Visibility="Collapsed" />
+      <StackPanel x:Name="LoginFields" Spacing="12">
         <TextBlock x:Name="DialogHint" Style="{StaticResource Description}"
                    Text="{x:Bind res:Strings.LoginHintWindows}" />
         <TextBox x:Name="AddressBox" Header="{x:Bind res:Strings.LoginAddress}" PlaceholderText="{x:Bind res:Strings.LoginAddressPlaceholder}"
@@ -373,10 +376,11 @@
         <CheckBox x:Name="RememberBox" Content="{x:Bind res:Strings.LoginRemember}" IsChecked="True" />
         <Grid x:Name="DialogBusy" ColumnDefinitions="Auto,*" ColumnSpacing="12" Visibility="Collapsed">
           <ProgressRing IsActive="True" Width="20" Height="20" />
-          <TextBlock x:Name="DialogBusyText" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+          <TextBlock x:Name="DialogBusyText" Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap" />
         </Grid>
         <InfoBar x:Name="DialogError" Severity="Error" IsClosable="False" Visibility="Collapsed" />
       </StackPanel>
+      </Grid>
     </ContentDialog>
   </Grid>
 </Window>

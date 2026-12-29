@@ -467,7 +467,8 @@ public sealed partial class LauncherWindow : Window
             var placement = settings.Resolution == DesktopResolution.MatchWindow ? ViewerPlacement.ForWindow(this) : null;
             var desktop = settings.InitialSize(placement?.Desktop);
             return Connection.ConnectAsync(host, password, submitted, settings, desktop, SavePassword, DeletePicture,
-                (session, saved) => ((App)Application.Current!).OpenViewer(session, saved, settings, desktop, placement));
+                (session, saved) => ((App)Application.Current!).OpenViewer(session, saved, settings, desktop, placement),
+                (choices, ct) => ChooseSessionAsync(choices, host.User, ct));
         }
 
         void OpenedViewer()
@@ -479,6 +480,32 @@ public sealed partial class LauncherWindow : Window
 
         if (await ViewModel.RunLoginAsync(host, fromDialog, Connect, OpenedViewer) is { } failure)
             ShowFailure(failure);
+    }
+
+    // A saved Mac connects without the dialog, so the choice opens it and closes it again.
+    internal async Task<SessionChoice> ChooseSessionAsync(SessionChoices choices, string account, CancellationToken ct)
+    {
+        bool fromDialog = LoginOverlay.IsVisible;
+        ShowSessionPanel(true);
+        if (!fromDialog) SetDialogVisible(true);
+        DialogCancelButton.Focus();
+        SessionChoice choice;
+        try { choice = await SessionPanel.AskAsync(choices, account, ct); }
+        finally
+        {
+            ShowSessionPanel(false);
+            if (!fromDialog) SetDialogVisible(false);
+        }
+        (fromDialog ? DialogCancelButton : CancelButton).Focus();
+        if (choice == SessionChoice.Share && choices.RequiresApproval)
+            (fromDialog ? DialogBusyText : ConnectingText).Text = Strings.SessionWaiting;
+        return choice;
+    }
+
+    private void ShowSessionPanel(bool show)
+    {
+        SessionPanel.IsVisible = show;
+        LoginFields.IsVisible = ConnectButton.IsVisible = !show;
     }
 
     // A wrong saved password opens the dialog, so it can be typed again.
