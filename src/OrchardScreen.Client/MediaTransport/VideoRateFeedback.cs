@@ -12,7 +12,8 @@ internal sealed class VideoRateFeedback(uint senderSsrc)
     private long received, wireTotal, echoArrived, echoPacketCount, lastArrival;
     private uint echoTimestamp;
     private double queueSeconds, deliveryFraction = 1, capacityKbps;
-    private bool stable;
+    private bool stable, sampled;
+    private double olderSample, previousSample;
     internal long? LastSampleTimestamp { get; private set; }
 
     internal int RateKbps => (int)(capacityKbps * deliveryFraction / 8) * 8;
@@ -22,8 +23,7 @@ internal sealed class VideoRateFeedback(uint senderSsrc)
     {
         public uint Timestamp;
         public ulong LastIndex;
-        public int Count;
-        public long Started, StartBytes;
+        public long Started, StartBytes, StartCount;
     }
 
     internal void Packet(uint source, uint timestamp, ulong index, long arrived, int wireBytes, bool marker)
@@ -39,6 +39,7 @@ internal sealed class VideoRateFeedback(uint senderSsrc)
             {
                 queueSeconds = 0;
                 deliveryFraction = 1;
+                olderSample = previousSample = 0;
                 trains.Clear();
             }
             else
@@ -52,6 +53,7 @@ internal sealed class VideoRateFeedback(uint senderSsrc)
                 else if (arrivalInterval > sentInterval)
                     deliveryFraction = Math.Min(deliveryFraction, sentInterval / arrivalInterval);
             }
+            sampled = false;
             echoArrived = arrived;
             echoTimestamp = timestamp;
             echoPacketCount = received;
@@ -62,24 +64,33 @@ internal sealed class VideoRateFeedback(uint senderSsrc)
 
         if (!trains.TryGetValue(source, out var train))
             trains.Add(source, train = new());
-        if (train.Count > 0 && index <= train.LastIndex) return;
-        if (train.Count == 0 || train.Timestamp != timestamp || index != train.LastIndex + 1)
+        if (train.StartCount > 0 && index <= train.LastIndex) return;
+        if (train.StartCount == 0 || train.Timestamp != timestamp || index != train.LastIndex + 1)
         {
             train.Timestamp = timestamp;
-            train.Count = 0;
             train.Started = arrived;
+            train.StartCount = received;
             train.StartBytes = wireTotal; // First packet anchors time, exclude its bytes.
         }
-        train.Count++;
         train.LastIndex = index;
-        if (!marker || train.Count < 4 || arrived <= train.Started) return;
+        // After a rate cut, a strip can shrink to just two fragments. Count
+        // interleaved packets toward the minimum span as well as the byte total.
+        // Each canvas contributes at most one sample. A single coalesced burst
+        // can otherwise look like four independent capacity increases.
+        if (!marker || sampled || received - train.StartCount < 3 || arrived <= train.Started) return;
+        sampled = true;
 
-        LastSampleTimestamp = arrived;
         // Count the wire bytes of interleaved strips, too: they share the same link.
         // A static screen or a single datagram offers no packet-spacing measurement.
         double seconds = (arrived - train.Started) / (double)Stopwatch.Frequency;
-        double sample = Math.Min(MaximumKbps, (wireTotal - train.StartBytes) * 8.0 / (1000 * seconds));
-        stable = capacityKbps > 0 && (int)(sample / 8) == (int)(capacityKbps / 8);
+        double raw = Math.Min(MaximumKbps, (wireTotal - train.StartBytes) * 8.0 / (1000 * seconds));
+        LastSampleTimestamp = arrived;
+        // Median of three bounds a single compressed burst or delayed marker.
+        double sample = olderSample == 0 ? raw
+            : Math.Clamp(raw, Math.Min(olderSample, previousSample), Math.Max(olderSample, previousSample));
+        (olderSample, previousSample) = (previousSample, raw);
+        stable = capacityKbps > 0 && (int)(raw / 8) == (int)(capacityKbps / 8) &&
+            (int)(sample / 8) == (int)(raw / 8);
         // Follow reductions immediately and increase gradually. Once within one
         // encodable rate step, finish the increase instead of rounding down forever.
         capacityKbps = capacityKbps == 0 || sample <= capacityKbps + 8

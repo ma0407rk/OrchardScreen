@@ -9,12 +9,14 @@ internal readonly record struct OrderedRtpPacket(ReadOnlyMemory<byte> Data, long
 
 /// <summary>Orders authenticated packets by their extended SRTP index within each source.
 /// Contiguous packets pass immediately. Only packets following a gap incur a wait.</summary>
-internal sealed class RtpPacketOrder
+internal sealed class RtpPacketOrder(bool adaptive = false)
 {
     internal const int ReplayWindow = 64;
     private const int MaxSources = 16;
     internal static readonly long WaitTicks = Stopwatch.Frequency / 100;
     private readonly Dictionary<uint, Source> sources = [];
+    private long reorderedUntil;
+    internal bool RecentlyReordered(long now) => now < reorderedUntil;
     private long nextDeadline = long.MaxValue;
 
     internal long WindowSkips { get; private set; }
@@ -44,6 +46,10 @@ internal sealed class RtpPacketOrder
             sources.Add(ssrc, source = new(index));
         }
         source.LastArrival = arrived;
+        // Only an actual inversion is evidence for reordering. A hole alone may
+        // be loss. The video strips travel together, so share this observation.
+        if (adaptive && (index < source.Next || source.Waiting.Count > 0 && index < source.Waiting.Keys[^1]))
+            reorderedUntil = arrived + Stopwatch.Frequency;
         if (index < source.Next)
         {
             LatePackets++;
@@ -78,7 +84,8 @@ internal sealed class RtpPacketOrder
             while (source.Waiting.Count > 0)
             {
                 long expires = long.MaxValue;
-                foreach (var packet in source.Waiting.Values) expires = Math.Min(expires, packet.Arrived + WaitTicks);
+                foreach (var packet in source.Waiting.Values)
+                    expires = Math.Min(expires, packet.Arrived + WaitTicks * (RecentlyReordered(packet.Arrived) ? 2 : 1));
                 if (now < expires)
                 {
                     nextDeadline = Math.Min(nextDeadline, expires);
@@ -106,6 +113,7 @@ internal sealed class RtpPacketOrder
 
     internal void Clear()
     {
+        reorderedUntil = 0;
         sources.Clear();
         nextDeadline = long.MaxValue;
     }

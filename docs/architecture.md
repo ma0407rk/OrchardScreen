@@ -76,10 +76,14 @@ embedded translations and license notices.
 
 ### Video under network impairment
 
-When the missing fragment arrives 9.9 ms after a gap opens, the receiver can
-still assemble the picture. At 10 ms, the packet can close the reception gap
-even though playout has moved on. If 64 later packets from the same strip pass
-it first, the old packet is filtered and the gap remains.
+On a new connection, a missing fragment that arrives after 9.9 ms can still
+complete the picture. At 10 ms it can count as received after playout has moved
+on. Once video packets arrive out of order, the receiver allows up to 20 ms
+for gaps across the strips for one second. The 64-packet replay window still
+limits each strip. Audio retains its 10 ms wait.
+
+The [video experiments](video-experiments.md) compare the old and new policies
+on the same simulated paths, including the effect of feedback on the sender.
 
 [MediaSession](../src/OrchardScreen.Client/MediaTransport/MediaSession.cs) owns
 UDP, stream lifetime and feedback sends. [VideoPipeline](../src/OrchardScreen.Client/MediaTransport/VideoPipeline.cs)

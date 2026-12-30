@@ -12,7 +12,7 @@ internal readonly record struct VideoReceiveResult(int Generation, bool PictureL
 /// and decoder notifications so a picture can never be published across a broken reference chain.</summary>
 internal sealed class HevcVideoReceiver(bool retry = false)
 {
-    private readonly RtpPacketOrder packets = new();
+    private readonly RtpPacketOrder packets = new(adaptive: true);
     internal readonly HevcDepacketizer Depacketizer = new();
     internal readonly DonOrder Order = new();
     internal readonly AccessUnitAssembler Assembler = new();
@@ -135,11 +135,18 @@ internal sealed class HevcVideoReceiver(bool retry = false)
         CompletedRecoveries++;
     }
 
-    private bool RefreshDue(long now)
+    private bool RefreshDue(long now, bool receiving)
     {
-        // FIR itself is UDP. Re-request at most once per receiver-report interval while
-        // waiting for a decodable refresh and coverage of all visible strips.
-        if (RecoveryStarted is null || lastRefresh is long sent && now - sent < Stopwatch.Frequency) return false;
+        if (RecoveryStarted is not long started) return false;
+        // FIR or the resulting IDR can be lost. Retry early while video is still
+        // arriving without a usable base IDR, then back off to the normal cadence.
+        if (lastRefresh is long sent)
+        {
+            long interval = receiving && waitingForIdr && !Depacketizer.ReceivingIdr(Assembler.BaseSsrc, now)
+                ? Math.Clamp(2 * (sent - started), Stopwatch.Frequency / 5, Stopwatch.Frequency)
+                : Stopwatch.Frequency;
+            if (now - sent < interval) return false;
+        }
         lastRefresh = now;
         return true;
     }
@@ -187,11 +194,12 @@ internal sealed class HevcVideoReceiver(bool retry = false)
         long before = Order.Skipped;
         Order.AdvanceTime(now, ordered);
         Publish(now, output, before);
-        var result = CheckDeadlines(previousGeneration, now);
+        var result = CheckDeadlines(previousGeneration, now, !video.IsEmpty);
         // An early base IDR uses the same RTP sequence space: it stays behind this gap
         // until the late fragment repairs it or the orderer declares the loss.
-        if (behindGap is ulong firstMissing && source == Assembler.BaseSsrc && RecoveryStarted is null &&
-            result.EndReason is null && (lastEarlyAttempt is not long last || now - last >= Stopwatch.Frequency) &&
+        if (behindGap is ulong firstMissing && source == Assembler.BaseSsrc && !packets.RecentlyReordered(now) &&
+            RecoveryStarted is null && result.EndReason is null &&
+            (lastEarlyAttempt is not long last || now - last >= Stopwatch.Frequency) &&
             Depacketizer.EndsOpenPicture(source, video.Span))
         {
             lastEarlyAttempt = now;
@@ -200,7 +208,7 @@ internal sealed class HevcVideoReceiver(bool retry = false)
         return result;
     }
 
-    private VideoReceiveResult CheckDeadlines(int previousGeneration, long now)
+    private VideoReceiveResult CheckDeadlines(int previousGeneration, long now, bool receiving)
     {
         MediaEndReason? end = null;
         if ((AccessUnits == 0 || awaitingFirstCanvas || awaitingNewStream) && RecoveryStarted is null &&
@@ -216,7 +224,7 @@ internal sealed class HevcVideoReceiver(bool retry = false)
         }
         if (RecoveryStarted is long started && Stopwatch.GetElapsedTime(started, now) >= RecoveryDeadline)
             end = MediaEndReason.RecoveryTimeout;
-        bool refresh = end != MediaEndReason.RecoveryTimeout && RefreshDue(now);
+        bool refresh = end != MediaEndReason.RecoveryTimeout && RefreshDue(now, receiving);
         return new(Generation, Generation != previousGeneration, refresh, end);
     }
 

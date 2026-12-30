@@ -184,6 +184,78 @@ public class VideoPipelineTests
         Assert.Equal([2000, 1002000, 2002000, 3002000], link.Refreshes);
     }
 
+    [Fact]
+    public void RepairedGapLetsAnotherStripWaitForItsLateFragment()
+    {
+        using var link = new VideoTestLink();
+        link.Send(0, 1, Keyframe(1));
+        link.Send(100, 1, Keyframe(2), source: 21);
+        link.Send(1000, 3, Keyframe(4));
+        link.Send(7000, 2, Keyframe(3));
+        link.Send(8000, 3, Keyframe(6), source: 21);
+        link.Send(23000, 2, Keyframe(5), source: 21);
+        link.AdvanceTo(25000);
+        Assert.Equal([1, 2, 3, 4, 5, 6], link.ReadPictures());
+        Assert.Equal(0, link.Pictures.RecoveryAttempts);
+        link.Send(2500000, 5, Keyframe(8));
+        link.AdvanceTo(2510000);
+        Assert.Equal(1, link.Pictures.GapTimeouts);
+    }
+
+    [Fact]
+    public void FlowingDeltaPicturesRetryALostRefreshBeforeTheNextReceiverReport()
+    {
+        using var link = new VideoTestLink();
+        StartGap(link);
+        link.OnRefresh = now => link.Send(now + 30000, 6, Keyframe(4));
+        link.Send(250000, 5, [2, 1, 0, 3, 7]);
+        link.AdvanceTo(300000);
+        Assert.Equal([4], link.ReadPictures());
+        Assert.Equal(2, link.Refreshes.Count);
+        Assert.Equal(1, link.Pictures.CompletedRecoveries);
+    }
+
+    [Fact]
+    public void AnArrivingBaseIdrDoesNotTriggerAnExtraRefresh()
+    {
+        using var link = new VideoTestLink();
+        StartGap(link);
+        link.Send(190000, 5, Fragment(3, 0x80, 20), marker: false);
+        link.Send(203000, 6, Fragment(3, 0, 20), marker: false);
+        link.Send(216000, 7, Fragment(3, 0x40, 20));
+        link.AdvanceTo(220000);
+        Assert.Equal([3], link.ReadPictures());
+        Assert.Single(link.Refreshes);
+    }
+
+    [Fact]
+    public void RecentReorderingSuppressesSpeculationButNotConfirmedLoss()
+    {
+        using var link = new VideoTestLink();
+        link.Send(0, 1, Keyframe(1));
+        link.Send(1000, 3, Keyframe(3));
+        link.Send(2000, 2, Keyframe(2));
+        link.Send(3000, 4, Fragment(4, 0x80), marker: false);
+        link.Send(4000, 6, Fragment(4, 0x40));
+        link.AdvanceTo(23999);
+        Assert.Empty(link.Refreshes);
+        link.AdvanceTo(24000);
+        Assert.Equal([24000], link.Refreshes);
+        Assert.Equal(1, link.Pictures.RecoveryAttempts);
+    }
+
+    [Fact]
+    public void RepeatedLossBacksOffWithoutExtendingTheRecoveryDeadline()
+    {
+        using var link = new VideoTestLink();
+        StartGap(link);
+        for (ushort i = 1; i <= 150; i++)
+            link.Send(2000 + i * 20000, (ushort)(4 + i), [2, 1, 0, (byte)(i + 2), 7]);
+        link.AdvanceTo(3012000);
+        Assert.Equal(MediaEndReason.RecoveryTimeout, link.EndReason);
+        Assert.Equal([2000, 202000, 582000, 1582000, 2582000], link.Refreshes);
+    }
+
     private static void StartGap(VideoTestLink link)
     {
         link.Send(0, 1, Keyframe(1));

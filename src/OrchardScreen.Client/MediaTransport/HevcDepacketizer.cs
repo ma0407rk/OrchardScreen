@@ -40,11 +40,16 @@ internal sealed class HevcDepacketizer
     private sealed class Reassembly
     {
         internal ushort NextSeq;
+        internal bool Idr;
         internal ushort Don;
         internal uint Timestamp;
         internal long LastArrival;
         internal MemoryStream? Unit;
     }
+
+    internal bool ReceivingIdr(uint? source, long now) =>
+        source is uint ssrc && fragments.TryGetValue(ssrc, out var state) &&
+        state.Unit is not null && state.Idr && now - state.LastArrival < Stopwatch.Frequency / 50;
 
     internal bool EndsOpenPicture(uint ssrc, ReadOnlySpan<byte> packet) =>
         (packet[1] & 0x80) != 0 && fragments.TryGetValue(ssrc, out var state) && state.Unit is not null &&
@@ -89,6 +94,7 @@ internal sealed class HevcDepacketizer
                     state.Unit.Write(NalUnit.StartCode);
                     state.Unit.WriteByte((byte)((payload[0] & 0x81) | ((fu & 0x3f) << 1)));
                     state.Unit.WriteByte(payload[1]);
+                    state.Idr = (fu & 0x3f) is 19 or 20;
                     state.Don = fragmentDon;
                     state.Timestamp = timestamp;
                     state.LastArrival = arrived;

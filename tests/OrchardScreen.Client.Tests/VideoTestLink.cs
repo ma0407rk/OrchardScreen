@@ -28,8 +28,11 @@ internal sealed class VideoTestLink : IDisposable
     internal long Gaps => Reports.Totals().Expected - Reports.Totals().Received;
     internal int JitterUs { get; init; }
     internal int BytesPerSecond { get; init; }
+    internal Func<int, int>? CapacityAt { get; init; }
+    internal Func<int, int?>? PathArrival { get; init; }
     internal int MaxQueueUs { get; init; } = int.MaxValue;
     internal int Dropped { get; private set; }
+    internal Action<int, VideoAccessUnit>? OnPicture { get; set; }
     internal Action<int>? OnRefresh { get; set; }
     internal bool CanSendRefresh { get; set; } = true;
     internal MediaEndReason? EndReason { get; private set; }
@@ -40,12 +43,12 @@ internal sealed class VideoTestLink : IDisposable
     private static long At(int us) => Stopwatch.Frequency + us * Stopwatch.Frequency / 1_000_000;
 
     internal void Send(int us, ushort seq, byte[] payload, bool marker = true, int delayUs = 0,
-        uint source = 20, uint timestamp = 0)
+        uint source = 20, uint timestamp = 0, bool erase = false)
     {
         var data = SrtpSender.Protect(TestKey, seq, 0, source, payload, marker, timestamp);
         Assert.True(us >= now);
         // Serialize the wire bytes at the bottleneck, then apply independent path delay.
-        if (BytesPerSecond > 0)
+        if (BytesPerSecond > 0 || CapacityAt != null)
         {
             Assert.True(us >= lastSent, "Schedule transmissions in send order");
             lastSent = us;
@@ -54,13 +57,17 @@ internal sealed class VideoTestLink : IDisposable
                 Dropped++;
                 return;
             }
-            int duration = (int)Math.Ceiling(data.Length * 1_000_000d / BytesPerSecond);
-            us = nextFree = Math.Max(us, nextFree) + duration;
+            int start = Math.Max(us, nextFree);
+            int rate = CapacityAt?.Invoke(start) ?? BytesPerSecond;
+            us = nextFree = start + (int)Math.Ceiling(data.Length * 1_000_000d / rate);
         }
-        packets.Enqueue(data, (us + delayUs + jitter.Next(JitterUs + 1), order++));
+        // Radio loss consumes wire time, unlike queue overflow.
+        int? arrival = PathArrival == null ? us : PathArrival(us);
+        if (erase || arrival == null) { Dropped++; return; }
+        packets.Enqueue(data, (arrival.Value + delayUs + jitter.Next(JitterUs + 1), order++));
     }
 
-    internal void AdvanceTo(int us)
+    internal void AdvanceTo(int us, bool tickAtEnd = true)
     {
         Assert.True(us >= now);
         while (EndReason is null)
@@ -68,7 +75,7 @@ internal sealed class VideoTestLink : IDisposable
             int tick = Math.Min(now + 5000, us);
             if (packets.TryPeek(out _, out var due) && due.Time <= tick)
                 Deliver(due.Time, packets.Dequeue());
-            else if (tick > now) Deliver(tick, null);
+            else if (tick > now && (tickAtEnd || tick == now + 5000)) Deliver(tick, null);
             else break;
         }
     }
@@ -80,6 +87,9 @@ internal sealed class VideoTestLink : IDisposable
         var step = pipeline.Receive(receiver, packet, At(now), peerKnown);
         peerKnown |= step.AcceptPeer;
         EndReason = step.Picture.EndReason;
+        if (OnPicture is { } consume)
+            while (output.Reader.TryRead(out var picture))
+                if (picture.Generation == Pictures.Generation) consume(now, picture);
         if (step.ReceiverReport is not null) ReceiverReports.Add(now);
         if (step.RateReport is { } rate) RateReports.Add((now, Wire.U16(rate, 30) & ~7));
         if (step.Picture.RequestRefresh && CanSendRefresh)

@@ -68,6 +68,63 @@ public class VideoRateFeedbackTests
     }
 
     [Fact]
+    public void SmallInterleavedPicturesRevealACapacityIncrease()
+    {
+        var feedback = new VideoRateFeedback(1);
+        for (int frame = 0; frame < 40; frame++)
+        {
+            // Each strip shrinks below four packets after the sender backs off.
+            int count = frame == 0 ? 16 : 8;
+            for (int i = 0; i < count; i++)
+                feedback.Packet((uint)(10 + i % 4), (uint)(frame * 960),
+                    (ulong)(frame == 0 ? i / 4 : 4 + (frame - 1) * 2 + i / 4),
+                    Milliseconds(100 + frame * 40 + i * (frame == 0 ? 1.5 : 0.4)), 1200, i >= count - 4);
+        }
+        Assert.InRange(feedback.RateKbps, 23000, 24000);
+    }
+
+    [Fact]
+    public void ADelayedMarkerAloneDoesNotCutCapacityButASecondSlowTrainDoes()
+    {
+        var feedback = new VideoRateFeedback(1);
+        void Train(int frame, double spacing)
+        {
+            for (int i = 0; i < 4; i++)
+                feedback.Packet(1, (uint)(frame * 960), (ulong)(4 * frame + i),
+                    Milliseconds(100 + 40 * frame + i * spacing), 1200, i == 3);
+        }
+        Train(0, 1);
+        Train(1, 1);
+        Train(2, 3);
+        Assert.Equal(9600, feedback.RateKbps);
+        Assert.Equal(0, Wire.U16(feedback.Build(Milliseconds(190))!, 30) & 1);
+        Train(3, 3);
+        Assert.Equal(3200, feedback.RateKbps);
+        Train(40, 4); // Idle clears the sampling history.
+        Assert.Equal(2400, feedback.RateKbps);
+    }
+
+    [Fact]
+    public void OneBatchedCanvasCannotRaiseAllSubsequentShortTrainEstimates()
+    {
+        var feedback = new VideoRateFeedback(1);
+        void Canvas(int frame, double spacing)
+        {
+            for (int i = 0; i < 8; i++)
+                feedback.Packet((uint)(10 + i % 4), (uint)(frame * 960),
+                    (ulong)(frame * 2 + i / 4), Milliseconds(100 + frame * 40 + i * spacing), 1200, i >= 4);
+        }
+        Canvas(0, 1.2);
+        Canvas(1, 1.2);
+        Canvas(2, 0.1);
+        Canvas(3, 1.2);
+        Assert.Equal(8000, feedback.RateKbps);
+        Canvas(4, 2.4);
+        Canvas(5, 2.4);
+        Assert.Equal(4000, feedback.RateKbps);
+    }
+
+    [Fact]
     public void InterleavedStripsShareTheLinksBandwidth()
     {
         var feedback = new VideoRateFeedback(1);

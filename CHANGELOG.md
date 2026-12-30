@@ -6,6 +6,9 @@
 - Choose whether to share the current screen or log in to your own desktop when the Mac offers a choice
 - Apply Match window and fixed resolutions once your separate Mac desktop is ready
 
+### Changed
+- Adapt HEVC packet reordering, keyframe requests and rate feedback to recover faster on unstable connections
+
 ### Fixed
 - Restart video after a Mac user switch even when the main display stays the same size
 - Send the right Shift key to the Mac from Windows
