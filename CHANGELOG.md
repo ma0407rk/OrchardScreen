@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-30
+
 ### Added
 - Choose whether to share the current screen or log in to your own desktop when the Mac offers a choice. Both options keep the Mac’s existing displays
 
