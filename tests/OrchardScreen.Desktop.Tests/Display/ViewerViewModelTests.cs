@@ -47,6 +47,51 @@ public class ViewerViewModelTests
     }
 
     [Fact]
+    public async Task ExistingDisplayHidesMatchingWithoutLosingThePreferenceOnReconnect()
+    {
+        var viewer = new ViewerViewModel(new(Resolution: DesktopResolution.MatchWindow));
+        var desktop = new DesktopSize(1920, 1080, 1920, 1080);
+        await using var existing = new RfbSession(new("unused", "user", CreateDisplay: false));
+        await using var next = new RfbSession(new("unused", "user"));
+        viewer.Attach(existing, desktop, true, false, action => action(), TestContext.Current.CancellationToken);
+        Assert.False(viewer.Match.Visible);
+        Assert.False(viewer.WindowChanged(false));
+        viewer.Detach();
+        viewer.Attach(next, desktop, true, false, action => action(), TestContext.Current.CancellationToken);
+        Assert.True(viewer.Match.Active);
+        viewer.Detach();
+    }
+
+    [Fact]
+    public async Task ExistingDisplayFitsTheViewerButKeepsTheFixedSizeForReconnect()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var viewer = new ViewerViewModel(new(Resolution: DesktopResolution.FullHd));
+        var desktop = new DesktopSize(1920, 1080, 1920, 1080);
+        await using var existing = new RfbSession(new("unused", "user", CreateDisplay: false));
+        // ServerInit, rekey and a 2560x1440 layout from the Mac.
+        byte[] init = Convert.FromHexString("000200012018000100FF00FF00FF10080000000000000000");
+        byte[] rekey = Convert.FromHexString("0000000100000000000000000000044F");
+        using var peer = new RecordLayer(new byte[16]);
+        peer.Install(new byte[36]);
+        byte[] layout = Convert.FromHexString("00000001000000000000000000000451000A00050A0005A00A0005A0");
+        using var stream = new InboundStream([.. init, .. rekey, .. new byte[36], .. peer.Encrypt(layout)]);
+        await existing.Initialize(new(stream, null), new(new byte[16]), ct);
+        (int, int)? fitted = null;
+        viewer.FitRequested += (width, height) => fitted = (width, height);
+        viewer.Attach(existing, desktop, true, false, action => action(), ct);
+        await existing.ReadMessageAsync(ct);
+        Assert.Equal((2560, 1440), fitted);
+        viewer.Detach();
+        Assert.Equal(desktop, viewer.Current);
+    }
+
+    private sealed class InboundStream(byte[] input) : MemoryStream(input)
+    {
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) => ValueTask.CompletedTask;
+    }
+
+    [Fact]
     public void LocalSelectionWhileMatchingIsUnavailableSurvivesRecovery()
     {
         var viewer = new ViewerViewModel(new());

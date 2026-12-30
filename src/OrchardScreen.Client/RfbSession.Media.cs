@@ -15,6 +15,7 @@ public sealed partial class RfbSession
     private volatile TaskCompletionSource? fallbackDisplayReady;
     private bool mediaOffered; // Last 0x1c was queued after the last 0x1d. Guarded by lifetime.
     private (int Audio, int Video)? announcedPorts;
+    private (int Audio, int Video)? loginPorts;
     private bool awaitingSwitchAnnouncement;
     private bool restartMediaOnLayout;
     private bool reofferRequested;
@@ -75,12 +76,19 @@ public sealed partial class RfbSession
             await ReofferIfChanged(ct);
             return;
         }
-        if (type != 1 || media is not null && !awaitingSwitchAnnouncement) return;
+        if (type != 1 || media is not null && !awaitingSwitchAnnouncement && !loginWindowSeen) return;
         (int Audio, int Video)? ports = payload.Length >= 22 && Wire.U16(payload, 8) != 0 && Wire.U16(payload, 14) != 0
             ? (Wire.U16(payload, 8), Wire.U16(payload, 14)) : null;
         Report($"Media announcement {Convert.ToHexString(payload.AsSpan(0, Math.Min(payload.Length, 32)))}");
         if (media is not null)
         {
+            // A port change can precede both the status and the desktop layout.
+            // Keep the login window playing until one of them confirms the switch.
+            if (loginWindowSeen && !awaitingSwitchAnnouncement)
+            {
+                if (ports is not null) loginPorts = ports;
+                return;
+            }
             // The new agent's announcement can even follow the answer to our same-size offer.
             if (ports is not null)
             {
@@ -227,7 +235,7 @@ public sealed partial class RfbSession
         }
     }
 
-    private async Task WithdrawMedia(MediaSession ended)
+    private async Task WithdrawMedia(MediaSession ended, bool rearm = true)
     {
         // An outstanding resize already stopped UDP. In that case ReadLayout will
         // select the display on its reply and no additional resize is needed.
@@ -243,6 +251,7 @@ public sealed partial class RfbSession
             if (UsesVirtualDisplay && mediaOffered && !defer)
                 withdraw = SentBoth(withdraw, SendResize(CurrentDisplayConfiguration(), CancellationToken.None));
             await withdraw;
+            if (!rearm) return;
             if (!defer) await SelectFramebufferDisplay(CancellationToken.None, resuming: true);
             await RearmFramebuffer(CancellationToken.None);
         }

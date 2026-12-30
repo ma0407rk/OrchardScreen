@@ -86,9 +86,8 @@ internal sealed partial class ViewerViewModel : ObservableObject
         this.stopping = stopping;
         attached = session;
         resolution = new(desktop);
-        bool sharing = session.SelectedSession == SessionChoice.Share;
-        fitFirstLayout |= sharing;
-        Match = new(allowResize && !sharing, true, allowResize && Match.Checked);
+        fitFirstLayout |= !session.UsesVirtualDisplay;
+        Match = new(allowResize && session.UsesVirtualDisplay, true, allowResize && Match.Checked);
 
         void Dispatch(Action update) => post(() =>
         {
@@ -98,7 +97,8 @@ internal sealed partial class ViewerViewModel : ObservableObject
         void Confirm(DisplayLayout layout)
         {
             var region = session.SessionDisplay(layout);
-            if (!session.DisplayRequestPending) resolution.Confirm(DesktopSize.From(region));
+            // A Mac-owned display fits the window but must not replace the size used for reconnect.
+            if (session.UsesVirtualDisplay && !session.DisplayRequestPending) resolution.Confirm(DesktopSize.From(region));
             HasMultipleDisplays = layout.HasMultipleDisplays;
             if (!fitFirstLayout) return;
             fitFirstLayout = false;
@@ -157,7 +157,8 @@ internal sealed partial class ViewerViewModel : ObservableObject
 
     public void Detach()
     {
-        if (attached?.Layout is { } last) resolution.Confirm(DesktopSize.From(attached.SessionDisplay(last)));
+        if (attached is { UsesVirtualDisplay: true, Layout: { } last })
+            resolution.Confirm(DesktopSize.From(attached.SessionDisplay(last)));
         attached = null;
         unsubscribe?.Invoke();
         unsubscribe = null;
@@ -180,12 +181,6 @@ internal sealed partial class ViewerViewModel : ObservableObject
     private async void SendResize()
     {
         if (!Match.Active || attached is not { } session || stopping.IsCancellationRequested) return;
-        if (resolution.Desired is { } target && session.DeferDisplaySize(new(target.RenderWidth, target.RenderHeight,
-            target.LogicalWidth, target.LogicalHeight)))
-        {
-            resolution.Deferred(target);
-            return;
-        }
         if (resolution.TakeRequest(session.IsMediaBusy || session.DisplayRequestPending) is not { } size) return;
         ResizeExpected?.Invoke();
         try

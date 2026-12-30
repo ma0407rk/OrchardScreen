@@ -21,12 +21,6 @@ internal sealed class WindowResolution(DesktopSize initial)
         if (!requestPending) awaitingLayout = false;
     }
 
-    internal void Deferred(DesktopSize size)
-    {
-        lastRequested = size;
-        awaitingLayout = false;
-    }
-
     internal void ResetRequest()
     {
         if (!awaitingLayout) lastRequested = Current;

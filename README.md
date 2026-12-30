@@ -49,8 +49,10 @@ Unsigned Windows builds may trigger SmartScreen. Verify the download against `SH
 
 If the Mac asks which desktop to open, OrchardScreen shows the options it allows.
 
-- **Share the screen** opens the desktop the other person is using. If you see **Ask to share the screen**, they need to approve your request on the Mac. Sharing keeps their existing displays and hides **Match window**.
-- **Log in as yourself** opens your own desktop. You may need to sign in again at the Mac login window. **Match window** applies the latest window size once your desktop is ready. Fixed resolutions also wait until then.
+- **Share the screen** opens the desktop the other person is using. If you see **Ask to share the screen**, they need to approve your request on the Mac.
+- **Log in as yourself** opens your own desktop. You may need to sign in again at the Mac login window.
+
+Both choices keep the displays provided by the Mac. OrchardScreen hides **Match window** and skips fixed resolution settings for this connection.
 
 ## Windows usage
 

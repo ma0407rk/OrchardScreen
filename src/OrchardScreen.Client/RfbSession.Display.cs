@@ -13,24 +13,9 @@ public sealed partial class RfbSession
     private bool LayoutReplyPending => initialLayoutPending || layoutRequests.Any(request => request.ResizeTime.HasValue);
     public bool DisplayRequestPending { get { lock (lifetime) return fallbackDisplayReady is not null || LayoutReplyPending; } }
 
-    // An independently signed-in user starts on the Mac's existing display. Creating
-    // one on the login window can leave the next agent with no displays.
-    private bool independentDesktop;
-    private Messages.Mode? independentSize;
-    private bool UsesVirtualDisplay => options.CreateDisplay && (SelectedSession is null || independentDesktop);
-
-    // Window changes can coalesce even while video negotiation or an initial
-    // layout blocks the normal resize queue. There is no reply to wait for yet.
-    internal bool DeferDisplaySize(Messages.Mode size)
-    {
-        if (SelectedSession != SessionChoice.LogIn || !options.CreateDisplay) return false;
-        lock (lifetime)
-        {
-            if (independentDesktop) return false;
-            independentSize = size;
-            return true;
-        }
-    }
+    // The Mac owns the display for both session choices. Replacing the display
+    // of a separate login can leave HEVC negotiated but producing no pictures.
+    internal bool UsesVirtualDisplay => options.CreateDisplay && SelectedSession is null;
 
     private Messages.Mode InitialMode => new(options.RenderWidth ?? options.LogicalWidth,
         options.RenderHeight ?? options.LogicalHeight, options.LogicalWidth, options.LogicalHeight);
@@ -46,9 +31,14 @@ public sealed partial class RfbSession
             ?? DisplayConfiguration(new(region.Pixels.Width, region.Pixels.Height, region.LogicalWidth, region.LogicalHeight));
     }
 
-    private async ValueTask SwitchSession(CancellationToken ct)
+    // On macOS 27.2.1 an independent login can change the layout from 0x11
+    // to 0x01 without a UserSessionChanged message. Only full layouts establish
+    // the transition. Compact updates inherit records but carry no flags.
+    private bool loginWindowSeen;
+
+    private async ValueTask SwitchSession(CancellationToken ct, bool fromLayout = false)
     {
-        if (SelectedSession is null && options.CreateDisplay)
+        if (UsesVirtualDisplay)
         {
             await RestoreVirtualDisplay(ct);
             return;
@@ -60,7 +50,18 @@ public sealed partial class RfbSession
         lock (lifetime)
         {
             if (disposed) return;
-            independentDesktop = false;
+            if (loginPorts is { } ports)
+            {
+                announcedPorts = ports;
+                loginPorts = null;
+            }
+            // A status can precede the login window's first video offer.
+            // Only the full desktop layout ends the login window.
+            if (fromLayout)
+            {
+                loginWindowSeen = false;
+                if (restartMediaOnLayout) return;
+            }
             CancelLayoutRequests();
             ReleaseFallbackDisplay();
             initialLayoutPending = false;
@@ -77,6 +78,8 @@ public sealed partial class RfbSession
             if (previous is null || previous.State is not (MediaState.Active or MediaState.Negotiating) &&
                 !previous.IsTransientFailure) return;
             awaitingSwitchAnnouncement = restartMediaOnLayout = true;
+            // ReadLayout will request a full frame with the new geometry.
+            if (fromLayout) framebufferResume ??= WithdrawMedia(previous, rearm: false);
         }
         previous.Stop("The Mac changed sessions.");
         await ResumeFramebuffer(previous).WaitAsync(ct);
@@ -110,7 +113,7 @@ public sealed partial class RfbSession
         CancellationToken ct = default)
     {
         EnsureReady();
-        if (!options.CreateDisplay || SelectedSession == SessionChoice.Share) return;
+        if (!UsesVirtualDisplay) return;
         var mode = new Messages.Mode(renderWidth, renderHeight, logicalWidth, logicalHeight);
         var message = Messages.DynamicDisplayConfiguration(mode, Probe.Rotations);
         ct.ThrowIfCancellationRequested();
@@ -121,11 +124,6 @@ public sealed partial class RfbSession
             lock (lifetime)
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
-                if (SelectedSession == SessionChoice.LogIn)
-                {
-                    independentSize = mode;
-                    if (!independentDesktop) return;
-                }
                 settling = retrySettled?.Task ?? fallbackDisplayReady?.Task;
                 if (settling == null) sending = SendResize(message, ct);
             }
@@ -223,25 +221,17 @@ public sealed partial class RfbSession
         // A layout without usable geometry still rearms and settles requests below.
         bool adopted = layout is { Width: > 0, Height: > 0, LogicalWidth: > 0, LogicalHeight: > 0 };
         // Check the records from this message before inheriting previous display IDs.
-        // DisplayInfo2 global flags: console (4), locked (8), login window (16).
-        bool configureDesktop = false;
-        bool replaced = false;
-        if (SelectedSession == SessionChoice.LogIn && options.CreateDisplay)
+        // The desktop can be locked or on the console. Only the login-window bit matters.
+        if (SelectedSession == SessionChoice.LogIn && options.Media && adopted && layout.Displays.Count > 0)
         {
-            lock (lifetime)
+            if ((layout.Flags & 0x10) != 0) loginWindowSeen = true;
+            else if (loginWindowSeen)
             {
-                // A size-less resize reply still confirms the request on the
-                // existing desktop. It cannot establish a new desktop by itself.
-                if ((layout.Flags & 0x1c) != 0 || !adopted && reply?.Value.Configuration == null)
-                {
-                    independentDesktop = false;
-                    ReleaseFallbackDisplay();
-                }
-                else if (adopted && layout.Displays.Count > 0 && !independentDesktop &&
-                         media is not { State: MediaState.Unavailable })
-                    configureDesktop = true;
+                await SwitchSession(ct, fromLayout: true);
+                reply = null;
             }
         }
+        bool replaced = false;
         if (adopted)
         {
             uint? previousDisplay;
@@ -292,21 +282,14 @@ public sealed partial class RfbSession
         if (reply?.Value is { Configuration: not null } resize &&
             (media is { State: MediaState.Active } || resize.RestoringSession && media is { State: MediaState.Negotiating }))
             reofferRequested = true;
-        if (!configureDesktop) await ReofferIfChanged(ct);
-        ValueTask configure = default;
+        await ReofferIfChanged(ct);
         bool restart;
         lock (lifetime)
         {
             if (initialLayout) initialLayoutPending = false;
             if (reply?.List != null) layoutRequests.Remove(reply);
-            if (configureDesktop && !disposed)
-            {
-                independentDesktop = true;
-                configure = SendResize(DisplayConfiguration(independentSize ?? InitialMode), ct, restoringSession: true);
-            }
-            restart = restartMediaOnLayout && (adopted || independentDesktop) && !LayoutReplyPending;
+            restart = restartMediaOnLayout && adopted && !LayoutReplyPending;
         }
-        await configure;
         if (restart) await RetryMediaAsync(ct, afterSwitch: true);
         reply?.Value.Confirmation?.TrySetResult(layout);
         if (adopted) LayoutChanged?.Invoke(layout);
