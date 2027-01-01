@@ -40,9 +40,9 @@ test('renders three WinGet manifests from the repository installer and mixed rel
     assert.deepEqual(readdirSync(out).sort(), Object.values(files).sort());
     for (const [type, filename] of Object.entries(files)) {
       const yaml = readFileSync(join(out, filename), 'utf8');
-      assert.ok(yaml.startsWith(`# yaml-language-server: $schema=https://aka.ms/winget-manifest.${type}.1.10.0.schema.json\n`));
+      assert.ok(yaml.startsWith(`# yaml-language-server: $schema=https://aka.ms/winget-manifest.${type}.1.28.0.schema.json\n`));
       assert.ok(yaml.includes(`PackageIdentifier: ${id}\nPackageVersion: 1.2.3\n`));
-      assert.ok(yaml.endsWith(`ManifestType: ${type}\nManifestVersion: 1.10.0\n`));
+      assert.ok(yaml.endsWith(`ManifestType: ${type}\nManifestVersion: 1.28.0\n`));
     }
     assert.match(readFileSync(join(out, files.version), 'utf8'), /^DefaultLocale: en-US$/m);
     const locale = readFileSync(join(out, files.defaultLocale), 'utf8');

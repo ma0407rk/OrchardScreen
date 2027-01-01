@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 
 const identifier = 'shenxianovo.OrchardScreen';
 const repo = 'https://github.com/shenxianovo/OrchardScreen';
-const schemaVersion = '1.10.0';
+const schemaVersion = '1.28.0';
 
 function installerChecksum(sums, filename) {
   const entries = sums.split(/\r?\n/).filter(line => line.trim().split(/\s+/).at(-1) === filename);
