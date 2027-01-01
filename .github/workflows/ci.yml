@@ -45,6 +45,7 @@ jobs:
           node --test scripts/release-changelog.test.mjs
           node --test scripts/render-arch-pkg.test.mjs
           node --test scripts/render-winget-manifests.test.mjs
+          node --test scripts/winget-update.test.mjs
           node scripts/release-changelog.mjs --verify --manifest Directory.Build.props
       - if: runner.os == 'Windows'
         shell: pwsh

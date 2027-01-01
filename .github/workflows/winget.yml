@@ -1,0 +1,85 @@
+name: WinGet update
+
+# A release created with GITHUB_TOKEN does not trigger a release event.
+on:
+  workflow_run:
+    workflows: [Portable release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable release tag (vX.Y.Z)
+        type: string
+        required: true
+      dry_run:
+        description: Check the release and manifests without opening a PR
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    if: >-
+      github.repository == 'shenxianovo/OrchardScreen' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - name: Identify the stable release published by this run
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ $GITHUB_EVENT_NAME == workflow_run ]]; then
+            # The release workflow also runs on ordinary pushes and AUR-only dispatches.
+            published=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" \
+              --jq 'any(.jobs[]; .name == "release" and .conclusion == "success")')
+            [[ $published == true ]] || exit 0
+            TAG=$(gh api "repos/$GITHUB_REPOSITORY/tags?per_page=100" --paginate \
+              --jq ".[] | select(.commit.sha == \"$RELEASE_SHA\") | .name" | \
+              awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/')
+            [[ -n $TAG ]] || exit 0
+          fi
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Expected one stable release tag"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  submit:
+    needs: select
+    if: needs.select.outputs.tag != ''
+    runs-on: windows-2025
+    timeout-minutes: 15
+    environment: winget
+    concurrency:
+      group: winget-${{ needs.select.outputs.tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Verify both installers and prepare the WinGet update
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.select.outputs.tag }}
+        run: node scripts/winget-update.mjs prepare $env:TAG
+      - name: Validate the generated manifests
+        run: winget validate --manifest "$env:RUNNER_TEMP\manifests" --disable-interactivity
+      - name: Submit the manifests to microsoft/winget-pkgs
+        if: steps.prepare.outputs.submit == 'true' && !inputs.dry_run
+        env:
+          # Classic PAT with public_repo, restricted to main through the winget environment.
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          TAG: ${{ needs.select.outputs.tag }}
+        run: node scripts/winget-update.mjs submit $env:TAG
