@@ -29,7 +29,7 @@ internal sealed class RenderLoop : IDisposable
     // False while a resize transition draws the old picture: it no longer matches the Mac's coordinates.
     private bool interactive = true;
     internal bool ShowingVideo { get { lock (binding) return bound && presentedVideo is { State: MediaState.Active } && presentedVideo == session.Media; } }
-    private bool closed;
+    private bool closed, presentRequested;
     private int width, height, layout, dimensions;
     private DisplayLayout desktop;
     // The render thread disposes retired feeds after it finishes using its current snapshot.
@@ -52,7 +52,7 @@ internal sealed class RenderLoop : IDisposable
         this.reportFailure = reportFailure;
         this.notifyBinding = notifyBinding;
         this.notifySourceSize = notifySourceSize;
-        thread = new Thread(Run) { Name = "OrchardScreen D3D11", IsBackground = true };
+        thread = new Thread(Run) { Name = "OrchardScreen D3D11", IsBackground = true, Priority = ThreadPriority.AboveNormal };
         lock (inbox)
         {
             session.FrameUpdated += Frame;
@@ -72,7 +72,7 @@ internal sealed class RenderLoop : IDisposable
         {
             if (closed || (surface, mode, panX, panY) == (size, scale, x, y)) return;
             (surface, mode, panX, panY) = (size, scale, x, y);
-            changed.Set();
+            SignalRenderLocked();
         }
     }
 
@@ -80,7 +80,7 @@ internal sealed class RenderLoop : IDisposable
     public void ExpectResize(bool animate)
     {
         transition.Expect(Stopwatch.GetTimestamp(), animate);
-        lock (inbox) if (!closed) changed.Set();
+        lock (inbox) if (!closed) SignalRenderLocked();
     }
 
     /// <summary>A card-sized copy of the next fully drawn picture. Null when the loop closes first.</summary>
@@ -93,7 +93,7 @@ internal sealed class RenderLoop : IDisposable
             if (closed) return null;
             pictureRequest?.TrySetResult(null);
             pictureRequest = request;
-            changed.Set();
+            SignalRenderLocked();
         }
         return await request.Task.ConfigureAwait(false);
     }
@@ -123,7 +123,7 @@ internal sealed class RenderLoop : IDisposable
             (width, height) = (next.Width, next.Height);
             desktop = next;
             layout++;
-            changed.Set();
+            SignalRenderLocked();
         }
     }
 
@@ -138,13 +138,26 @@ internal sealed class RenderLoop : IDisposable
             video = media;
             var framebuffer = session.Framebuffer;
             sources = new(framebuffer);
-            feed = new VideoFeed(media, (framebuffer.Width, framebuffer.Height), () => changed.Set(), metrics);
+            feed = new VideoFeed(media, (framebuffer.Width, framebuffer.Height), SignalRender, metrics,
+                staged: () => changed.Set());
             stateChanged = state => VideoStateChanged(media, state);
             media.StateChanged += stateChanged;
-            changed.Set();
+            SignalRenderLocked();
             // A failure raised before the subscription was missed.
             if (media.State == MediaState.Failed) EndVideo();
         }
+    }
+
+    private void SignalRender()
+    {
+        lock (inbox)
+            if (!closed) SignalRenderLocked();
+    }
+
+    private void SignalRenderLocked()
+    {
+        presentRequested = true;
+        changed.Set();
     }
 
     // Raised on whichever thread stopped media, possibly the render thread itself.
@@ -165,7 +178,7 @@ internal sealed class RenderLoop : IDisposable
         feed = null;
         video = null;
         stateChanged = null;
-        changed.Set();
+        SignalRenderLocked();
     }
 
     private void Frame(FrameUpdate update)
@@ -180,7 +193,7 @@ internal sealed class RenderLoop : IDisposable
                 sources = video is { State: not MediaState.Failed } ? new(fb) : sources.FramebufferUpdated(fb, fb.IsComplete);
                 completeFramebuffer = fb.IsComplete ? fb : null;
                 pending.Add(batch);
-                changed.Set();
+                SignalRenderLocked();
             }
         }
     }
@@ -244,7 +257,7 @@ internal sealed class RenderLoop : IDisposable
     private readonly record struct FrameSnapshot(
         List<DirtyBatch> Batches, Framebuffer? CompleteFramebuffer, FrameSourceSelection Sources, VideoFeed? Feed, List<VideoFeed>? Ended,
         SurfaceSize Surface, int Width, int Height, DisplayLayout Desktop,
-        ScaleMode Scale, double PanX, double PanY, int Layout, int Dimensions);
+        ScaleMode Scale, double PanX, double PanY, int Layout, int Dimensions, bool PresentRequested);
 
     private FrameSnapshot? TakeFrame()
     {
@@ -252,18 +265,21 @@ internal sealed class RenderLoop : IDisposable
         {
             if (closed) return null;
             var frame = new FrameSnapshot(pending, completeFramebuffer, sources, feed, endedFeeds,
-                surface, width, height, desktop, mode, panX, panY, layout, dimensions);
+                surface, width, height, desktop, mode, panX, panY, layout, dimensions, presentRequested);
             pending = [];
             endedFeeds = null;
+            presentRequested = false;
             return frame;
         }
     }
 
     private void Run()
     {
-        using var graphics = new GraphicsState(this);
+        // 会话期间提升 Windows 计时器精度至 1 ms，避免局部条带释放与网络轮询超时被默认 15.6 ms 滴答放大。
+        bool highResolutionTimer = timeBeginPeriod(1) == 0;
         try
         {
+            using var graphics = new GraphicsState(this);
             while (graphics.RenderNextFrame()) { }
         }
         catch (Exception ex)
@@ -275,6 +291,10 @@ internal sealed class RenderLoop : IDisposable
                 pictureRequest = null;
             }
             reportFailure(ex);
+        }
+        finally
+        {
+            if (highResolutionTimer) _ = timeEndPeriod(1);
         }
     }
 
@@ -294,6 +314,7 @@ internal sealed class RenderLoop : IDisposable
         private readonly List<Rectangle> dirty = [];
         // Arrival of each strip's latest upload since the last presentation, indexed by strip; zero when none.
         private long[] stripArrivals = [];
+        private long[] stagedArrivals = [];
         private readonly WaitHandle[] work = [owner.stop, owner.changed];
         private WaitHandle[]? display;
         private bool needsPresent, hasPermit, holdLastPresent;
@@ -319,19 +340,28 @@ internal sealed class RenderLoop : IDisposable
                 }
 
                 PrepareTarget(frame.Surface);
+                bool committedVideo = false, stagedVideo = false;
                 if (frame.Feed?.Take() is { } decoded)
                 {
                     consumedVideo = true;
-                    UploadVideo(frame.Feed, decoded);
+                    committedVideo = UploadVideo(frame.Feed, decoded);
                 }
-                PresentIfReady(frame);
+                if (frame.Feed is not null && canvas is { Complete: true } && canvas.Media == frame.Feed.Media &&
+                    frame.Feed.TakeStaged(canvas.Generation) is { } staged)
+                {
+                    consumedVideo = true;
+                    stagedVideo = StageVideo(staged);
+                }
+                if (committedVideo || frame.PresentRequested || needsPresent || dirty.Count > 0 ||
+                    frame.Ended is { Count: > 0 } || !stagedVideo)
+                    PresentIfReady(frame);
             }
             catch (SharpGenException ex) when (gpu is not null && IsDeviceLost(gpu, ex))
             {
                 ReleaseDevice(reset: true, consumedVideo, snapshot?.Feed?.Media);
                 holdLastPresent = hasPermit = needsPresent = false;
                 dirty.Clear();
-                owner.changed.Set();
+                owner.SignalRender();
             }
             finally
             {
@@ -368,6 +398,7 @@ internal sealed class RenderLoop : IDisposable
                 canvas.Dispose();
                 canvas = null;
                 Array.Clear(stripArrivals);
+                Array.Clear(stagedArrivals);
             }
             if (sourceDimensions != frame.Dimensions)
             {
@@ -406,33 +437,62 @@ internal sealed class RenderLoop : IDisposable
             else target.Resize(gpu, size);
         }
 
-        private void UploadVideo(VideoFeed frames, DecodedStripBatch decoded)
+        private bool UploadVideo(VideoFeed frames, DecodedStripBatch decoded)
         {
             try
             {
+                bool replacing = canvas is null || canvas.Generation != decoded.Generation || canvas.Media != frames.Media;
+                if (replacing) Array.Clear(stagedArrivals);
                 if (!VideoCanvas.Upload(gpu!, decoded, ref canvas,
                     reason => frames.RequestSoftwareFallback(decoded.Generation, reason), frames.Media))
                 {
                     frames.Media.Stop("The decoded strips do not cover the video canvas.", MediaEndReason.PictureSizeChanged);
-                    return;
+                    return false;
                 }
                 holdLastPresent = false;
-                foreach (var strip in decoded.Pictures)
+                if (decoded.CommitStaged && owner.metrics is not null)
                 {
-                    if (owner.metrics is not null && strip.Strip * (long)strip.Picture.Height < decoded.CanvasHeight)
-                    {
-                        if (strip.Strip >= stripArrivals.Length) Array.Resize(ref stripArrivals, strip.Strip + 1);
-                        stripArrivals[strip.Strip] = strip.Arrived;
-                    }
+                    if (stagedArrivals.Length > stripArrivals.Length) Array.Resize(ref stripArrivals, stagedArrivals.Length);
+                    for (int i = 0; i < stagedArrivals.Length; i++)
+                        if (stagedArrivals[i] != 0) stripArrivals[i] = stagedArrivals[i];
                 }
+                Array.Clear(stagedArrivals);
+                RecordArrivals(decoded.Pictures, decoded.CanvasHeight, ref stripArrivals);
+                return true;
             }
             catch (VideoUploadException)
             {
                 // The host copy also failed. Hold the old presentation until the software generation arrives.
                 holdLastPresent = canvas is not null;
                 Array.Clear(stripArrivals);
+                Array.Clear(stagedArrivals);
+                return false;
             }
             finally { foreach (var strip in decoded.Pictures) strip.Picture.Dispose(); }
+        }
+
+        private bool StageVideo(DecodedStripBatch staged)
+        {
+            try
+            {
+                if (canvas is null || !canvas.Stage(gpu!, staged)) return false;
+                RecordArrivals(staged.Pictures, staged.CanvasHeight, ref stagedArrivals);
+                return true;
+            }
+            finally { foreach (var strip in staged.Pictures) strip.Picture.Dispose(); }
+        }
+
+        private void RecordArrivals(List<StripPicture> pictures, int canvasHeight, ref long[] destination)
+        {
+            if (owner.metrics is null) return;
+            foreach (var strip in pictures)
+            {
+                if (strip.Strip * (long)strip.Picture.Height < canvasHeight)
+                {
+                    if (strip.Strip >= destination.Length) Array.Resize(ref destination, strip.Strip + 1);
+                    destination[strip.Strip] = strip.Arrived;
+                }
+            }
         }
 
         private void PresentIfReady(FrameSnapshot frame)
@@ -482,7 +542,9 @@ internal sealed class RenderLoop : IDisposable
             }
 
             long startPresent = owner.metrics is null ? 0 : Stopwatch.GetTimestamp();
-            target!.Chain.Present(1, PresentFlags.None).CheckError();
+            // 正常画面用 syncInterval=0 配合 FlipDiscard 实现 Mailbox 替换，避免错过 VBlank 边缘被锁死一整帧；
+            // 仅在窗口缩放过渡动画时保持 syncInterval=1 按刷新率节拍推进。
+            target!.Chain.Present(step.Animating ? 1u : 0u, PresentFlags.None).CheckError();
             owner.PublishView(view, presentedCanvas?.Media, takesInput: step.Stage == TransitionStage.None,
                 ready: ready && step.Stage == TransitionStage.None);
             if (step.Stage != TransitionStage.Hold)
@@ -544,6 +606,7 @@ internal sealed class RenderLoop : IDisposable
             }
             else canvas?.Dispose();
             Array.Clear(stripArrivals);
+            Array.Clear(stagedArrivals);
             gpu?.Dispose();
             gpu = null;
         }
@@ -586,4 +649,7 @@ internal sealed class RenderLoop : IDisposable
         changed.Dispose();
         stop.Dispose();
     }
+
+    [DllImport("winmm.dll")] private static extern uint timeBeginPeriod(uint period);
+    [DllImport("winmm.dll")] private static extern uint timeEndPeriod(uint period);
 }

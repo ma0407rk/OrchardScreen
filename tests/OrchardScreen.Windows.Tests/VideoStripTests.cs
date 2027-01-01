@@ -157,6 +157,70 @@ public class VideoStripTests
     }
 
     [Fact]
+    public void StagedSoftwareStripsDoNotTearThePresentedCanvasUntilCommitted()
+    {
+        RequireFFmpeg();
+        using var decoder = new HevcDecoder(DecoderBackend.Software);
+        using var gpu = new FrameRenderer(DriverType.Warp);
+        using var strips = new DecodedStripBuffer(64, 60);
+        var units = ReadStrips();
+        StripPicture Decode(int sourceIndex, int targetStrip, uint timestamp) =>
+            VideoFeed.DecodePicture(decoder, units[sourceIndex] with { Strip = targetStrip, RtpTimestamp = timestamp }, _ => { })!.Value;
+        VideoCanvas? canvas = null;
+        var view = Viewport.Create(new(64, 60, 1, 1), 64, 60, ScaleMode.Actual, 0, 0);
+        byte[] Pixels() => RenderTests.ReadPixels(gpu, view, target => gpu.DrawYuv(target, canvas!, view));
+
+        try
+        {
+            for (int i = 0; i < 4; i++) strips.Add(0, Decode(i, i, 400));
+            var initial = strips.Take(0, out bool initialCommit);
+            Assert.False(initialCommit);
+            try { Assert.True(VideoCanvas.Upload(gpu, new(0, strips.Height, initial, initialCommit), ref canvas)); }
+            finally { foreach (var s in initial) s.Picture.Dispose(); }
+            byte[] firstFrame = Pixels();
+
+            // 第二帧：严格按码流顺序解码，将前 3 条软解条带提前拷入暂存纹理，验证提交前呈现画面保持上一帧不变（零撕裂）。
+            for (int i = 0; i < 3; i++)
+            {
+                Assert.Equal(StripUpdate.Buffered, strips.Add(0, Decode(i, (i + 3) % 4, 800)));
+                var staged = strips.TakeStaged(0);
+                Assert.Single(staged);
+                try { Assert.True(canvas!.Stage(gpu, new(0, strips.Height, staged))); }
+                finally { foreach (var s in staged) s.Picture.Dispose(); }
+                Assert.Equal(firstFrame, Pixels());
+            }
+
+            // 第 4 条条带到达凑齐整帧，提交后全部 4 条条带同时切换到第二帧像素。
+            Assert.Equal(StripUpdate.Published, strips.Add(0, Decode(3, 2, 800)));
+            var tail = strips.Take(0, out bool commit);
+            Assert.True(commit);
+            Assert.Equal([2], tail.Select(s => s.Strip).ToArray());
+            try { Assert.True(VideoCanvas.Upload(gpu, new(0, strips.Height, tail, commit), ref canvas)); }
+            finally { foreach (var s in tail) s.Picture.Dispose(); }
+            byte[] secondFrame = Pixels();
+            Assert.Equal((byte)235, secondFrame[0]);
+            Assert.Equal((byte)16, secondFrame[64 * 48 * 4]);
+
+            // 运动停止后的局部单条带：提前拷入暂存后超时释放，触发空 Pictures + CommitStaged=true 提交。
+            Assert.Equal(StripUpdate.Buffered, strips.Add(0, Decode(0, 0, 1200)));
+            var partialStaged = strips.TakeStaged(0);
+            Assert.Single(partialStaged);
+            try { Assert.True(canvas!.Stage(gpu, new(0, strips.Height, partialStaged))); }
+            finally { foreach (var s in partialStaged) s.Picture.Dispose(); }
+            Assert.Equal(secondFrame, Pixels());
+
+            long due = Assert.IsType<long>(strips.ReleaseAt);
+            Assert.True(strips.ReleaseIfDue(due));
+            var emptyCommit = strips.Take(0, out bool partialCommit);
+            Assert.Empty(emptyCommit);
+            Assert.True(partialCommit);
+            Assert.True(VideoCanvas.Upload(gpu, new(0, strips.Height, emptyCommit, partialCommit), ref canvas));
+            Assert.Equal((byte)16, Pixels()[0]);
+        }
+        finally { canvas?.Dispose(); }
+    }
+
+    [Fact]
     public unsafe void RecoveryIdrUsesTheSessionsParameterSetsToRestartTheSharedDecoder()
     {
         RequireFFmpeg();

@@ -12,6 +12,7 @@ internal sealed class VideoFeed : IDisposable
     private readonly (int Width, int Height) initialSize;
     private readonly MediaSession media;
     private readonly Action changed;
+    private readonly Action? staged;
     private readonly IMediaMetrics? metrics;
     private readonly DecoderBackend backend;
     private string? softwareFallback;
@@ -19,22 +20,26 @@ internal sealed class VideoFeed : IDisposable
     private DecodedStripBuffer? strips;
     private readonly CancellationTokenSource stop = new();
     private readonly Timer releaseTimer;
-    private readonly Task worker;
+    private readonly Thread worker;
     private bool disposed;
 
     internal MediaSession Media => media;
 
     public VideoFeed(MediaSession media, (int Width, int Height) initialSize, Action changed, IMediaMetrics? metrics = null,
-        DecoderBackend backend = DecoderBackend.Auto)
+        DecoderBackend backend = DecoderBackend.Auto, Action? staged = null)
     {
         this.initialSize = initialSize;
         this.media = media;
         this.changed = changed;
+        this.staged = staged;
         this.metrics = metrics;
         this.backend = backend;
         media.RequireInitialVideoCanvas();
         releaseTimer = new Timer(ReleasePartial);
-        worker = Task.Run(Run);
+        // 专用解码线程避免空闲唤醒经过 ThreadPool 队列调度，并在 Windows 上提升优先级减少抢占抖动。
+        worker = new Thread(Run) { Name = "OrchardScreen HEVC", IsBackground = true };
+        if (OperatingSystem.IsWindows()) worker.Priority = ThreadPriority.AboveNormal;
+        worker.Start();
     }
 
     internal static StripPicture? DecodePicture(HevcDecoder decoder, VideoAccessUnit unit,
@@ -60,7 +65,21 @@ internal sealed class VideoFeed : IDisposable
         lock (gate)
         {
             int generation = media.VideoGeneration;
-            if (strips is null || strips.Take(generation) is not { Count: > 0 } pictures) return null;
+            if (strips is null) return null;
+            var pictures = strips.Take(generation, out bool commitStaged);
+            if (pictures.Count == 0 && !commitStaged) return null;
+            return new(generation, strips.Height, pictures, commitStaged);
+        }
+    }
+
+    /// <summary>取出属于当前呈现世代的未凑齐软件解码条带，供渲染线程并行预拷贝到暂存纹理。</summary>
+    public DecodedStripBatch? TakeStaged(int canvasGeneration)
+    {
+        lock (gate)
+        {
+            int generation = media.VideoGeneration;
+            if (generation != canvasGeneration || strips is null || strips.TakeStaged(generation) is not { Count: > 0 } pictures)
+                return null;
             return new(generation, strips.Height, pictures);
         }
     }
@@ -92,7 +111,7 @@ internal sealed class VideoFeed : IDisposable
     private void RecordBackend(HevcDecoder decoder) => metrics?.SetVideoDecoder(
         decoder.Backend == DecoderBackend.Nvdec ? "nvdec" : "software", decoder.FallbackReason);
 
-    private async Task Run()
+    private void Run()
     {
         HevcDecoder decoder;
         try { decoder = new(backend); }
@@ -107,69 +126,79 @@ internal sealed class VideoFeed : IDisposable
             int decoderGeneration = 0;
             (int Width, int Height)? size = null;
             Action<VideoAccessUnit> acknowledge = media.AcknowledgePicture;
+            var reader = media.Video;
+            var token = stop.Token;
             try
             {
-                await foreach (var unit in media.Video.ReadAllAsync(stop.Token))
+                while (reader.WaitToReadAsync(token).AsTask().GetAwaiter().GetResult())
                 {
-                    if (unit.Generation != media.VideoGeneration) continue;
-                    if (Interlocked.Exchange(ref softwareFallback, null) is { } reason && decoder.Backend == DecoderBackend.Nvdec)
+                    while (reader.TryRead(out var unit))
                     {
-                        decoder.UseSoftware(reason);
-                        RecordBackend(decoder);
-                        // The renderer may have failed on an older batch after the worker decoded
-                        // a newer generation's IDR. A fresh software context still needs an anchor.
-                        if (!unit.Irap || unit.Strip != 0)
+                        if (unit.Generation != media.VideoGeneration) continue;
+                        if (Interlocked.Exchange(ref softwareFallback, null) is { } reason && decoder.Backend == DecoderBackend.Nvdec)
+                        {
+                            decoder.UseSoftware(reason);
+                            RecordBackend(decoder);
+                            // The renderer may have failed on an older batch after the worker decoded
+                            // a newer generation's IDR. A fresh software context still needs an anchor.
+                            if (!unit.Irap || unit.Strip != 0)
+                            {
+                                media.RequestVideoRecovery(unit.Generation);
+                                continue;
+                            }
+                        }
+                        if (unit.Generation != decoderGeneration)
+                        {
+                            if (!unit.Irap) continue;
+                            decoder.ResetReferences();
+                            decoderGeneration = unit.Generation;
+                            size = null;
+                        }
+                        var previousBackend = decoder.Backend;
+                        var picture = DecodePicture(decoder, unit, acknowledge);
+                        if (previousBackend != decoder.Backend) RecordBackend(decoder);
+                        if (picture is not { } decoded)
                         {
                             media.RequestVideoRecovery(unit.Generation);
                             continue;
                         }
-                    }
-                    if (unit.Generation != decoderGeneration)
-                    {
-                        if (!unit.Irap) continue;
-                        decoder.ResetReferences();
-                        decoderGeneration = unit.Generation;
-                        size = null;
-                    }
-                    var previousBackend = decoder.Backend;
-                    var picture = DecodePicture(decoder, unit, acknowledge);
-                    if (previousBackend != decoder.Backend) RecordBackend(decoder);
-                    if (picture is not { } decoded)
-                    {
-                        media.RequestVideoRecovery(unit.Generation);
-                        continue;
-                    }
-                    var shape = (decoded.Picture.Width, decoded.Picture.Height);
-                    if (size.HasValue && size != shape)
-                    {
-                        decoded.Picture.Dispose();
-                        media.Stop("The video picture size changed.", MediaEndReason.PictureSizeChanged);
-                        return;
-                    }
-                    StripUpdate update;
-                    lock (gate)
-                    {
-                        if (disposed || media.VideoGeneration != unit.Generation)
+                        var shape = (decoded.Picture.Width, decoded.Picture.Height);
+                        if (size.HasValue && size != shape)
                         {
                             decoded.Picture.Dispose();
-                            continue;
+                            media.Stop("The video picture size changed.", MediaEndReason.PictureSizeChanged);
+                            return;
                         }
-                        if (!size.HasValue)
+                        StripUpdate update;
+                        bool notifyStaged = false;
+                        lock (gate)
                         {
-                            // A queued picture carries the geometry of its offer. The session's current
-                            // framebuffer can already belong to a later layout when decoding catches up.
-                            var backing = unit.CanvasSize ?? initialSize;
-                            strips?.Dispose();
-                            strips = new(backing.Width, backing.Height);
-                            size = shape;
+                            if (disposed || media.VideoGeneration != unit.Generation)
+                            {
+                                decoded.Picture.Dispose();
+                                continue;
+                            }
+                            if (!size.HasValue)
+                            {
+                                // A queued picture carries the geometry of its offer. The session's current
+                                // framebuffer can already belong to a later layout when decoding catches up.
+                                var backing = unit.CanvasSize ?? initialSize;
+                                strips?.Dispose();
+                                strips = new(backing.Width, backing.Height);
+                                size = shape;
+                            }
+                            bool softwarePicture = !decoded.Picture.IsHardware;
+                            var previousDue = strips!.ReleaseAt;
+                            update = strips.Add(unit.Generation, decoded);
+                            if (strips.ReleaseAt is { } due && due != previousDue) ScheduleRelease(due);
+                            notifyStaged = update == StripUpdate.Buffered && staged is not null && softwarePicture &&
+                                strips.CanStage(unit.Generation);
                         }
-                        var previousDue = strips!.ReleaseAt;
-                        update = strips.Add(unit.Generation, decoded);
-                        if (strips.ReleaseAt is { } due && due != previousDue) ScheduleRelease(due);
+                        metrics?.RecordStripDecoded(decoded.Arrived, decoded.Decoded);
+                        if (update == StripUpdate.FirstCanvas) media.ConfirmVideoCanvas(unit.Generation);
+                        if (update != StripUpdate.Buffered) changed();
+                        else if (notifyStaged) staged!();
                     }
-                    metrics?.RecordStripDecoded(decoded.Arrived, decoded.Decoded);
-                    if (update == StripUpdate.FirstCanvas) media.ConfirmVideoCanvas(unit.Generation);
-                    if (update != StripUpdate.Buffered) changed();
                 }
             }
             // The channel ends with the reason media stopped, or with cancellation on Dispose.
@@ -186,7 +215,7 @@ internal sealed class VideoFeed : IDisposable
             disposed = true;
         }
         stop.Cancel();
-        worker.Wait();
+        worker.Join();
         releaseTimer.Dispose();
         lock (gate) strips?.Dispose();
         stop.Dispose();

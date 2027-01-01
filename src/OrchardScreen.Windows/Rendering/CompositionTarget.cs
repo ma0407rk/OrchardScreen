@@ -12,6 +12,7 @@ internal sealed class CompositionTarget : IDisposable
     public EventWaitHandle Ready { get; }
     public ID3D11RenderTargetView Target { get; private set; } = null!;
     private SurfaceSize size;
+    private const uint BufferCount = 3;
     private const SwapChainFlags Flags = SwapChainFlags.FrameLatencyWaitableObject;
 
     public CompositionTarget(FrameRenderer gpu, SurfaceSize initial)
@@ -22,8 +23,8 @@ internal sealed class CompositionTarget : IDisposable
         var desc = new SwapChainDescription1
         {
             Width = (uint)initial.Width, Height = (uint)initial.Height, Format = Format.B8G8R8A8_UNorm,
-            BufferCount = 2, BufferUsage = Usage.RenderTargetOutput, SampleDescription = new(1, 0),
-            Scaling = Scaling.Stretch, AlphaMode = AlphaMode.Ignore, SwapEffect = SwapEffect.FlipSequential,
+            BufferCount = BufferCount, BufferUsage = Usage.RenderTargetOutput, SampleDescription = new(1, 0),
+            Scaling = Scaling.Stretch, AlphaMode = AlphaMode.Ignore, SwapEffect = SwapEffect.FlipDiscard,
             Flags = Flags
         };
         using var chain = factory.CreateSwapChainForComposition(gpu.Device, desc);
@@ -47,7 +48,7 @@ internal sealed class CompositionTarget : IDisposable
             {
                 Target.Dispose();
                 Target = null!;
-                Chain.ResizeBuffers(2, (uint)next.Width, (uint)next.Height, Format.Unknown, Flags).CheckError();
+                Chain.ResizeBuffers(BufferCount, (uint)next.Width, (uint)next.Height, Format.Unknown, Flags).CheckError();
             }
             using var back = Chain.GetBuffer<ID3D11Texture2D>(0);
             Target = gpu.Device.CreateRenderTargetView(back);
