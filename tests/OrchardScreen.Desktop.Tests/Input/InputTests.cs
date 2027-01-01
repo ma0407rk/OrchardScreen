@@ -320,4 +320,27 @@ public class InputTests
         foreach (var m in events) q.Add(m);
         foreach (int i in new[] { 1, 2, 4, 5, 6, 7, 8, 9 }) Assert.Equal(events[i], await q.Next());
     }
+
+    [Fact]
+    public async Task CoalesceMoveCollapsesBurstAndStopsImmediatelyAtButtonTransition()
+    {
+        var q = new InputQueue();
+        var m1 = InputMessage.Pointer(1, 1, 0, move: true);
+        var m2 = InputMessage.Pointer(2, 2, 0, move: true);
+        var m3 = InputMessage.Pointer(3, 3, 0, move: true);
+        var click = InputMessage.Pointer(3, 3, PointerButtons.Left);
+
+        q.Add(m1);
+        var first = await q.Next();
+        Assert.Equal(m1, first);
+
+        // 模拟窗口内连续到达两次移动后紧跟一次点击：合并移动至最新坐标并在点击前立刻返回。
+        q.Add(m2);
+        q.Add(m3);
+        q.Add(click);
+        long deadline = System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency;
+        q.CoalesceMove(ref first, deadline);
+        Assert.Equal(m3, first);
+        Assert.Equal(click, await q.Next());
+    }
 }

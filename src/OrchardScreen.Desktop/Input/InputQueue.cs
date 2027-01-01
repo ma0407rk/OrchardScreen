@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using OrchardScreen.Client;
 
 namespace OrchardScreen.Desktop.Input;
@@ -81,9 +82,7 @@ internal sealed class InputQueue
     {
         lock (pending)
         {
-            if (pending.Last is { } last && last.Value.Kind == message.Kind &&
-                (message.Kind == InputKind.Move || message.Kind == InputKind.DragMove && last.Value.Buttons == message.Buttons
-                    && !message.PreservePosition && !last.Value.PreservePosition))
+            if (pending.Last is { } last && CanCollapse(last.Value, message))
                 last.Value = message;
             else
             {
@@ -105,4 +104,40 @@ internal sealed class InputQueue
         if (message.Barrier != null) await message.Barrier.ConfigureAwait(false);
         return message;
     }
+
+    /// <summary>在短合并窗口内折叠高频连续鼠标移动；一旦队列出现按键、点击、滚轮或结束消息则立即停止合并。</summary>
+    public void CoalesceMove(ref InputMessage current, long untilTimestamp)
+    {
+        if (!CanCoalesce(current)) return;
+        while (true)
+        {
+            long remainingTicks = untilTimestamp - Stopwatch.GetTimestamp();
+            if (remainingTicks <= 0) return;
+            int remainingMs = Math.Max(1, (int)Math.Ceiling(remainingTicks * 1000.0 / Stopwatch.Frequency));
+            if (!available.Wait(remainingMs)) return;
+            lock (pending)
+            {
+                if (pending.First is not { } first) continue;
+                if (CanCollapse(current, first.Value))
+                {
+                    current = first.Value;
+                    pending.RemoveFirst();
+                    continue;
+                }
+                // 队头是非移动过渡事件：归还信号量并立刻发出最新坐标，避免阻塞按键或点击。
+                available.Release();
+                return;
+            }
+        }
+    }
+
+    internal static bool CanCoalesce(InputMessage message) =>
+        message.Kind == InputKind.Move ||
+        message.Kind == InputKind.DragMove && message.DragId == 0 && !message.PreservePosition;
+
+    private static bool CanCollapse(InputMessage previous, InputMessage next) =>
+        previous.Kind == next.Kind &&
+        (next.Kind == InputKind.Move && previous.Buttons == next.Buttons ||
+         next.Kind == InputKind.DragMove && previous.Buttons == next.Buttons &&
+         previous.DragId == 0 && next.DragId == 0 && !previous.PreservePosition && !next.PreservePosition);
 }
