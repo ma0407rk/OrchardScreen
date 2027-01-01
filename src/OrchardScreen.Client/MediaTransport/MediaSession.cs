@@ -257,19 +257,20 @@ public sealed class MediaSession : IDisposable
                 state = MediaState.Active;
             }
             offerSentAt = null;
-            if (initial) audioThread = Start("OrchardScreen audio", audio.Receive);
+            if (initial) audioThread = Start("OrchardScreen audio", audio.Receive,
+                OperatingSystem.IsWindows() ? ThreadPriority.AboveNormal : ThreadPriority.Normal);
             Monitor.PulseAll(lifecycle);
         }
         StateChanged?.Invoke(MediaState.Active);
     }
 
-    private Thread Start(string name, Action receive)
+    private Thread Start(string name, Action receive, ThreadPriority priority = ThreadPriority.Normal)
     {
         var thread = new Thread(() =>
         {
             try { receive(); }
             catch (Exception e) { Fail(e, MediaEndReason.ReceiveFailed); }
-        }) { Name = name, IsBackground = true };
+        }) { Name = name, IsBackground = true, Priority = priority };
         thread.Start();
         return thread;
     }
@@ -368,6 +369,20 @@ public sealed class MediaSession : IDisposable
                 Fail(new IOException("No video arrived before the first-picture deadline."),
                     MediaEndReason.FirstPictureTimeout, pictureGeneration: result.Generation);
         }
+    }
+
+    /// <summary>启用或关闭软解背压反馈；NVDEC 硬解路径保持关闭以维持原始码率控制。</summary>
+    public void SetSoftwareDecodeBackpressure(bool enabled)
+    {
+        lock (statsLock) pipeline.SetSoftwareDecode(enabled);
+    }
+
+    /// <summary>向速率反馈上报软解单条带排队与解码总耗时（到达时间至解码完成时间）。</summary>
+    public void RecordSoftwareDecodeDelay(long arrivedTimestamp, long decodedTimestamp)
+    {
+        if (arrivedTimestamp <= 0 || decodedTimestamp < arrivedTimestamp) return;
+        double delaySeconds = (decodedTimestamp - arrivedTimestamp) / (double)Stopwatch.Frequency;
+        lock (statsLock) pipeline.RecordSoftwareDecodeDelay(delaySeconds, decodedTimestamp);
     }
 
     /// <summary>Requests a fresh video reference after a decode failure in the specified generation.</summary>

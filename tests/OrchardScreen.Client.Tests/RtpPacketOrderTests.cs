@@ -50,11 +50,12 @@ public class RtpPacketOrderTests
     {
         var order = new RtpPacketOrder();
         var packets = new List<OrderedRtpPacket>();
+        const ulong window = RtpPacketOrder.ReplayWindow;
         order.Add(1, 100, new byte[] { 0 }, 0, packets);
-        for (ulong index = 102; index <= 164; index++) order.Add(1, index, new byte[] { (byte)index }, (long)index, packets);
+        for (ulong index = 102; index <= 100 + window; index++) order.Add(1, index, new byte[] { (byte)index }, (long)index, packets);
         Assert.Single(packets);
-        order.Add(1, 165, new byte[] { 165 }, 165, packets);
-        Assert.Equal(65, packets.Count);
+        order.Add(1, 101 + window, new byte[] { 165 }, (long)(101 + window), packets);
+        Assert.Equal((int)window + 1, packets.Count);
         Assert.Equal(1, order.WindowSkips);
         Assert.Equal(0, order.GapTimeouts);
         Assert.Equal(102, Assert.Single(packets, p => p.GapBefore).Data.Span[0]);

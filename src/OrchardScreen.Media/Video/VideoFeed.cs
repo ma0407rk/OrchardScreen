@@ -108,8 +108,12 @@ internal sealed class VideoFeed : IDisposable
         media.RequestVideoRecovery(generation);
     }
 
-    private void RecordBackend(HevcDecoder decoder) => metrics?.SetVideoDecoder(
-        decoder.Backend == DecoderBackend.Nvdec ? "nvdec" : "software", decoder.FallbackReason);
+    private void RecordBackend(HevcDecoder decoder)
+    {
+        bool software = decoder.Backend == DecoderBackend.Software;
+        media.SetSoftwareDecodeBackpressure(software);
+        metrics?.SetVideoDecoder(software ? "software" : "nvdec", decoder.FallbackReason);
+    }
 
     private void Run()
     {
@@ -195,6 +199,8 @@ internal sealed class VideoFeed : IDisposable
                                 strips.CanStage(unit.Generation);
                         }
                         metrics?.RecordStripDecoded(decoded.Arrived, decoded.Decoded);
+                        if (decoder.Backend == DecoderBackend.Software)
+                            media.RecordSoftwareDecodeDelay(decoded.Arrived, decoded.Decoded);
                         if (update == StripUpdate.FirstCanvas) media.ConfirmVideoCanvas(unit.Generation);
                         if (update != StripUpdate.Buffered) changed();
                         else if (notifyStaged) staged!();

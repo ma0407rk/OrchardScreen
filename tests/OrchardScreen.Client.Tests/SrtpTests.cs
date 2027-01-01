@@ -111,19 +111,21 @@ public class SrtpTests
         Assert.True(authenticated);
         Assert.Equal(8UL, index);
         Assert.True(receiver.UnprotectRtp(Protect(10, 0, 3, [10]), out _, out _).IsEmpty);
-        Assert.False(receiver.UnprotectRtp(Protect(100, 0, 3, [100]), out _, out _).IsEmpty);
+        Assert.False(receiver.UnprotectRtp(Protect(300, 0, 3, [100]), out _, out _).IsEmpty);
         Assert.True(receiver.UnprotectRtp(Protect(20, 0, 3, [20]), out _, out _).IsEmpty);
     }
 
     [Fact]
-    public void ReplayWindowAcceptsAge63AndRejectsAge64()
+    public void ReplayWindowAcceptsAge255AndRejectsAge256()
     {
         using var receiver = new SrtpReceiver([.. MasterKey, .. MasterSalt]);
-        Assert.False(receiver.UnprotectRtp(Protect(100, 0, 3, [1]), out _, out _).IsEmpty);
-        Assert.False(receiver.UnprotectRtp(Protect(37, 0, 3, [2]), out _, out _).IsEmpty);
-        Assert.True(receiver.UnprotectRtp(Protect(36, 0, 3, [3]), out bool authenticated, out ulong index).IsEmpty);
+        Assert.False(receiver.UnprotectRtp(Protect(300, 0, 3, [1]), out _, out _).IsEmpty);
+        Assert.False(receiver.UnprotectRtp(Protect(236, 0, 3, [2]), out _, out _).IsEmpty);
+        Assert.True(receiver.UnprotectRtp(Protect(236, 0, 3, [2]), out _, out _).IsEmpty);
+        Assert.False(receiver.UnprotectRtp(Protect(45, 0, 3, [3]), out _, out _).IsEmpty);
+        Assert.True(receiver.UnprotectRtp(Protect(44, 0, 3, [4]), out bool authenticated, out ulong index).IsEmpty);
         Assert.True(authenticated);
-        Assert.Equal(36UL, index);
+        Assert.Equal(44UL, index);
     }
 
     [Theory]

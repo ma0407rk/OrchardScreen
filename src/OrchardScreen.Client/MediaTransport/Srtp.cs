@@ -80,10 +80,13 @@ internal sealed class SrtpReceiver : IDisposable
         return plain;
     }
 
-    /// <summary>Highest accepted index of one SSRC and a 64-packet replay window below it (RFC 3711 §3.3.2).</summary>
+    /// <summary>Highest accepted index of one SSRC and a sliding replay window below it (RFC 3711 §3.3.2).</summary>
     private sealed class Stream(ulong index)
     {
-        private ulong highest = index, window = 1;
+        private const int WindowBits = RtpPacketOrder.ReplayWindow;
+        private const int WindowWords = WindowBits / 64;
+        private ulong highest = index;
+        private readonly ulong[] window = [1UL, 0UL, 0UL, 0UL];
 
         internal uint EstimateRoc(ushort seq) => RtpSequence.EstimateRoc(highest, seq);
 
@@ -92,13 +95,37 @@ internal sealed class SrtpReceiver : IDisposable
             if (index > highest)
             {
                 ulong shift = index - highest;
-                window = shift >= 64 ? 1 : (window << (int)shift) | 1;
+                if (shift >= WindowBits)
+                {
+                    Array.Clear(window);
+                    window[0] = 1UL;
+                }
+                else
+                {
+                    int wordShift = (int)(shift >> 6);
+                    int bitShift = (int)(shift & 63);
+                    for (int i = WindowWords - 1; i >= 0; i--)
+                    {
+                        if (i < wordShift) window[i] = 0UL;
+                        else if (bitShift == 0) window[i] = window[i - wordShift];
+                        else
+                        {
+                            ulong high = window[i - wordShift] << bitShift;
+                            ulong low = i > wordShift ? window[i - wordShift - 1] >> (64 - bitShift) : 0UL;
+                            window[i] = high | low;
+                        }
+                    }
+                    window[0] |= 1UL;
+                }
                 highest = index;
                 return true;
             }
             ulong age = highest - index;
-            if (age >= 64 || (window & (1UL << (int)age)) != 0) return false;
-            window |= 1UL << (int)age;
+            if (age >= WindowBits) return false;
+            int word = (int)(age >> 6);
+            ulong mask = 1UL << (int)(age & 63);
+            if ((window[word] & mask) != 0) return false;
+            window[word] |= mask;
             return true;
         }
     }

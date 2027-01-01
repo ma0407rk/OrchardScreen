@@ -9,7 +9,7 @@ internal sealed class SessionAudio : IAsyncDisposable
     private readonly RfbSession session;
     private readonly CancellationTokenSource stop = new();
     private readonly Channel<MediaSession> announced = Channel.CreateUnbounded<MediaSession>();
-    private readonly Task worker;
+    private readonly TaskCompletionSource finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private readonly IMediaMetrics? metrics;
     private readonly AudioOutputFactory open;
@@ -35,7 +35,10 @@ internal sealed class SessionAudio : IAsyncDisposable
             session.MediaStarted += OnMedia;
             if (session.Media is { } media) OnMedia(media);
         }
-        worker = Task.Run(() => Play(report));
+        // 专用音频解码线程在 Windows 上同步设为 AboveNormal，避免双核满载软解时被视频线程抢占饿死。
+        var worker = new Thread(() => Play(report)) { Name = "OrchardScreen audio decode", IsBackground = true };
+        if (OperatingSystem.IsWindows()) worker.Priority = ThreadPriority.AboveNormal;
+        worker.Start();
     }
 
     internal void OnMedia(MediaSession media)
@@ -43,49 +46,60 @@ internal sealed class SessionAudio : IAsyncDisposable
         lock (playbackLock) announced.Writer.TryWrite(media);
     }
 
-    private async Task Play(Action<Exception> report)
+    private void Play(Action<Exception> report)
     {
         try
         {
             MediaSession? previous = null;
-            await foreach (var media in announced.Reader.ReadAllAsync(stop.Token).ConfigureAwait(false))
+            var reader = announced.Reader;
+            var token = stop.Token;
+            while (reader.WaitToReadAsync(token).AsTask().GetAwaiter().GetResult())
             {
-                if (stop.IsCancellationRequested) return;
-                if (media == previous) continue;
-                previous = media;
-                try { await PlayStream(media).ConfigureAwait(false); }
-                catch (Exception error)
+                while (reader.TryRead(out var media))
                 {
-                    if (!stop.IsCancellationRequested) report(error);
+                    if (stop.IsCancellationRequested) return;
+                    if (media == previous) continue;
+                    previous = media;
+                    try { PlayStream(media); }
+                    catch (Exception error)
+                    {
+                        if (!stop.IsCancellationRequested) report(error);
+                    }
                 }
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        finally { finished.TrySetResult(); }
     }
 
-    private async Task PlayStream(MediaSession media)
+    private void PlayStream(MediaSession media)
     {
         AacEldDecoder? decoder = null;
         uint source = 0;
         try
         {
-            await foreach (var packet in media.Audio.ReadAllAsync(stop.Token).ConfigureAwait(false))
+            var reader = media.Audio;
+            var token = stop.Token;
+            while (reader.WaitToReadAsync(token).AsTask().GetAwaiter().GetResult())
             {
-                if (stop.IsCancellationRequested || media.State != MediaState.Active) break;
-                if (decoder is null || source != packet.Ssrc)
+                while (reader.TryRead(out var packet))
                 {
-                    var previous = decoder;
-                    decoder = new AacEldDecoder();
-                    previous?.Dispose();
-                    source = packet.Ssrc;
+                    if (stop.IsCancellationRequested || media.State != MediaState.Active) return;
+                    if (decoder is null || source != packet.Ssrc)
+                    {
+                        var previous = decoder;
+                        decoder = new AacEldDecoder();
+                        previous?.Dispose();
+                        source = packet.Ssrc;
+                    }
+                    if (decoder.Decode(packet.Payload) is not { Length: > 0 } samples)
+                    {
+                        metrics?.RecordAudioDecodeFailed(packet.Arrived, packet.Released);
+                        continue;
+                    }
+                    long written = write(samples, decoder.SampleRate, decoder.Channels);
+                    metrics?.RecordAudioPacketWritten(packet.Arrived, packet.Released, written);
                 }
-                if (decoder.Decode(packet.Payload) is not { Length: > 0 } samples)
-                {
-                    metrics?.RecordAudioDecodeFailed(packet.Arrived, packet.Released);
-                    continue;
-                }
-                long written = write(samples, decoder.SampleRate, decoder.Channels);
-                metrics?.RecordAudioPacketWritten(packet.Arrived, packet.Released, written);
             }
         }
         finally
@@ -145,7 +159,7 @@ internal sealed class SessionAudio : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         Stop();
-        try { await worker.ConfigureAwait(false); }
+        try { await finished.Task.ConfigureAwait(false); }
         finally { stop.Dispose(); }
     }
 }

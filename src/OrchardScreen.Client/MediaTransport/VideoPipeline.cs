@@ -16,6 +16,7 @@ internal sealed class VideoPipeline(HevcVideoReceiver pictures, Lock statsLock, 
     internal long AuthFailures { get; private set; }
     internal long RtcpReceived { get; private set; }
     private long reported, rateReported;
+    private bool softwareDecode;
 
     // Both reporting intervals span reoffers and start when the receive loop starts.
     internal void StartReporting(long now) => reported = rateReported = now;
@@ -24,7 +25,19 @@ internal sealed class VideoPipeline(HevcVideoReceiver pictures, Lock statsLock, 
     {
         Reports.StartStream(senderSsrc);
         Rate = new(senderSsrc);
+        Rate.SetSoftwareDecode(softwareDecode);
         pictures.Answered(now, videoBaseSsrc);
+    }
+
+    internal void SetSoftwareDecode(bool enabled)
+    {
+        softwareDecode = enabled;
+        Rate?.SetSoftwareDecode(enabled);
+    }
+
+    internal void RecordSoftwareDecodeDelay(double delaySeconds, long now)
+    {
+        if (softwareDecode) Rate?.RecordSoftwareDecodeDelay(delaySeconds, now);
     }
 
     /// <summary>Null is an idle tick. An empty UDP datagram is still a packet.
@@ -92,7 +105,7 @@ internal sealed class VideoPipeline(HevcVideoReceiver pictures, Lock statsLock, 
         if (now - rateReported >= Stopwatch.Frequency / 20)
         {
             rateReported = now;
-            rate = Rate.Build(now);
+            lock (statsLock) rate = Rate.Build(now);
         }
         return new(result, acceptPeer, poll, report, rate);
     }

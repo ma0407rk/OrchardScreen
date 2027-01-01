@@ -11,7 +11,7 @@ internal readonly record struct OrderedRtpPacket(ReadOnlyMemory<byte> Data, long
 /// Contiguous packets pass immediately. Only packets following a gap incur a wait.</summary>
 internal sealed class RtpPacketOrder(bool adaptive = false)
 {
-    internal const int ReplayWindow = 64;
+    internal const int ReplayWindow = 256;
     private const int MaxSources = 16;
     internal static readonly long WaitTicks = Stopwatch.Frequency / 100;
     private readonly Dictionary<uint, Source> sources = [];

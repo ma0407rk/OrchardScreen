@@ -29,8 +29,8 @@ public class VideoPipelineTests
     }
 
     [Theory]
-    [InlineData(65, 0)]
-    [InlineData(66, 1)]
+    [InlineData(257, 0)]
+    [InlineData(258, 1)]
     public void AShortDelayCanExceedThePacketWindowEvenWithoutNetworkLoss(int last, int missing)
     {
         using var link = new VideoTestLink();
@@ -59,11 +59,11 @@ public class VideoPipelineTests
         for (byte strip = 0; strip < 4; strip++)
         {
             link.Send(0, 1, Keyframe((byte)(1 + strip)), source: 20u + strip);
-            // Delay 21 fragments per strip until 64 subsequent packets have passed them.
-            for (ushort seq = 2; seq <= 86; seq++)
+            // Delay 21 fragments per strip until 256 subsequent packets have passed them.
+            for (ushort seq = 2; seq <= 278; seq++)
             {
-                int flags = seq == 2 ? 0x80 : seq == 86 ? 0x40 : 0;
-                link.Send(100, seq, Fragment((byte)(5 + strip), flags), marker: seq == 86,
+                int flags = seq == 2 ? 0x80 : seq == 278 ? 0x40 : 0;
+                link.Send(100, seq, Fragment((byte)(5 + strip), flags), marker: seq == 278,
                     delayUs: seq <= 22 ? 500 : 0, source: 20u + strip);
             }
         }
@@ -77,8 +77,8 @@ public class VideoPipelineTests
     }
 
     [Theory]
-    [InlineData(329, 4, 0)]
-    [InlineData(248, 0, 4)]
+    [InlineData(1100, 4, 0)]
+    [InlineData(1000, 0, 4)]
     public void MissingBurstsAcrossStripsDoNotCountAsLateArrivals(int lost, int skips, int timeouts)
     {
         using var link = new VideoTestLink();

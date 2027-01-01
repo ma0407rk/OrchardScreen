@@ -8,16 +8,82 @@ internal sealed class VideoRateFeedback(uint senderSsrc)
 {
     internal const int ClockRate = 24000;
     private const double MaximumKbps = 60000; // The mode-7 video profile we offer.
+    // 软解模式背压参数：正常上限 10 Mbps，解码排队超过 12 ms 后按斜率平滑下压至最低 4 Mbps。
+    private const double SoftDecodeCeilingKbps = 10000;
+    private const double SoftDecodeFloorKbps = 4000;
+    private const double SoftDecodeTargetDelayMs = 12;
+    private const double SoftDecodeThrottleSlopeKbpsPerMs = 125;
+    private const double SoftDecodeDecayDelaySeconds = 0.2;
     private readonly Dictionary<uint, PacketTrain> trains = [];
     private long received, wireTotal, echoArrived, echoPacketCount, lastArrival;
     private uint echoTimestamp;
     private double queueSeconds, deliveryFraction = 1, capacityKbps;
-    private bool stable, sampled;
-    private double olderSample, previousSample;
+    private bool stable, sampled, softwareDecode;
+    private double olderSample, previousSample, decodeDelaySeconds;
+    private long decodeSampleTimestamp, lastBuildTimestamp;
     internal long? LastSampleTimestamp { get; private set; }
 
-    internal int RateKbps => (int)(capacityKbps * deliveryFraction / 8) * 8;
-    internal int QueueDelayUnits => (int)Math.Min(ushort.MaxValue, Math.Round(queueSeconds * 8192));
+    internal int RateKbps => ComputeRateKbps(EffectiveDecodeExcessSeconds(EffectiveNow()));
+    internal int QueueDelayUnits => ComputeQueueDelayUnits(EffectiveDecodeExcessSeconds(EffectiveNow()));
+
+    internal void SetSoftwareDecode(bool enabled)
+    {
+        softwareDecode = enabled;
+        if (!enabled)
+        {
+            decodeDelaySeconds = 0;
+            decodeSampleTimestamp = 0;
+        }
+    }
+
+    internal void RecordSoftwareDecodeDelay(double delaySeconds, long now)
+    {
+        if (!softwareDecode || delaySeconds < 0 || !double.IsFinite(delaySeconds)) return;
+        if (decodeSampleTimestamp == 0 || now <= decodeSampleTimestamp ||
+            (now - decodeSampleTimestamp) / (double)Stopwatch.Frequency >= 1.0)
+        {
+            decodeDelaySeconds = delaySeconds;
+        }
+        else
+        {
+            // 上升快速跟踪以防队列雪崩，下降平滑回落以减少码率震荡。
+            double alpha = delaySeconds > decodeDelaySeconds ? 0.5 : 0.15;
+            decodeDelaySeconds += alpha * (delaySeconds - decodeDelaySeconds);
+        }
+        decodeSampleTimestamp = now;
+    }
+
+    private long EffectiveNow() => lastBuildTimestamp > decodeSampleTimestamp ? lastBuildTimestamp : decodeSampleTimestamp;
+
+    private double EffectiveDecodeExcessSeconds(long now)
+    {
+        if (!softwareDecode || decodeSampleTimestamp == 0 || decodeDelaySeconds <= 0) return 0;
+        double current = decodeDelaySeconds;
+        if (now > decodeSampleTimestamp)
+        {
+            double idleSeconds = (now - decodeSampleTimestamp) / (double)Stopwatch.Frequency;
+            if (idleSeconds >= 1.2) current = 0;
+            else if (idleSeconds > SoftDecodeDecayDelaySeconds)
+                current *= Math.Pow(0.5, (idleSeconds - SoftDecodeDecayDelaySeconds) / SoftDecodeDecayDelaySeconds);
+        }
+        return Math.Max(0, current - SoftDecodeTargetDelayMs / 1000.0);
+    }
+
+    private int ComputeRateKbps(double decodeExcessSeconds)
+    {
+        double rate = capacityKbps * deliveryFraction;
+        if (softwareDecode && rate > 0)
+        {
+            double cap = Math.Clamp(
+                SoftDecodeCeilingKbps - decodeExcessSeconds * 1000.0 * SoftDecodeThrottleSlopeKbpsPerMs,
+                SoftDecodeFloorKbps, SoftDecodeCeilingKbps);
+            rate = Math.Min(rate, cap);
+        }
+        return (int)(rate / 8) * 8;
+    }
+
+    private int ComputeQueueDelayUnits(double decodeExcessSeconds) =>
+        (int)Math.Min(ushort.MaxValue, Math.Round((queueSeconds + decodeExcessSeconds) * 8192));
 
     private sealed class PacketTrain
     {
@@ -100,6 +166,8 @@ internal sealed class VideoRateFeedback(uint senderSsrc)
     internal byte[]? Build(long now)
     {
         if (received == 0) return null;
+        lastBuildTimestamp = now;
+        double decodeExcess = EffectiveDecodeExcessSeconds(now);
         var packet = new byte[32];
         Wire.Put32(packet, 0, 0x80cc0007); // RTCP APP, subtype zero, eight words.
         Wire.Put32(packet, 4, senderSsrc);
@@ -109,10 +177,10 @@ internal sealed class VideoRateFeedback(uint senderSsrc)
         double holdMs = (now - echoArrived) * 1000.0 / Stopwatch.Frequency;
         Wire.Put16(packet, 22, (int)Math.Clamp(holdMs, 0, ushort.MaxValue));
         Wire.Put16(packet, 24, (int)((long)(now * (1024.0 / Stopwatch.Frequency)) & 0xffff));
-        Wire.Put16(packet, 26, QueueDelayUnits);
+        Wire.Put16(packet, 26, ComputeQueueDelayUnits(decodeExcess));
         Wire.Put16(packet, 28, (int)(echoPacketCount & 0xfff)); // Per-source loss is reported by RR.
-        int rate = RateKbps;
-        Wire.Put16(packet, 30, stable && deliveryFraction == 1 && rate > 0 ? rate | 1 : rate);
+        int rate = ComputeRateKbps(decodeExcess);
+        Wire.Put16(packet, 30, stable && deliveryFraction == 1 && decodeExcess == 0 && rate > 0 ? rate | 1 : rate);
         return packet;
     }
 }
