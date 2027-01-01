@@ -65,7 +65,7 @@ jobs:
       group: winget-${{ needs.select.outputs.tag }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Verify both installers and prepare the WinGet update
@@ -75,7 +75,17 @@ jobs:
           TAG: ${{ needs.select.outputs.tag }}
         run: node scripts/winget-update.mjs prepare $env:TAG
       - name: Validate the generated manifests
-        run: winget validate --manifest "$env:RUNNER_TEMP\manifests" --disable-interactivity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The Windows Server image ships a client that warns on schema 1.28.0.
+          $version = '1.30.320'
+          if ([version](winget --version).TrimStart('v') -lt [version]$version) {
+            Install-Module Microsoft.WinGet.Client -RequiredVersion $version -Scope CurrentUser -Repository PSGallery -Force
+            Repair-WinGetPackageManager -Version $version -Force
+          }
+          winget --version
+          winget validate --manifest "$env:RUNNER_TEMP\manifests" --disable-interactivity
       - name: Submit the manifests to microsoft/winget-pkgs
         if: steps.prepare.outputs.submit == 'true' && !inputs.dry_run
         env:
