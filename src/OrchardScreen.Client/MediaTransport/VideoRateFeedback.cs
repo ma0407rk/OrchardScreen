@@ -8,12 +8,11 @@ internal sealed class VideoRateFeedback(uint senderSsrc)
 {
     internal const int ClockRate = 24000;
     private const double MaximumKbps = 60000; // The mode-7 video profile we offer.
-    // 软解模式背压参数：正常上限 10 Mbps，解码排队超过 12 ms 后按斜率平滑下压至最低 4 Mbps。
-    private const double SoftDecodeCeilingKbps = 10000;
-    private const double SoftDecodeFloorKbps = 4000;
-    private const double SoftDecodeTargetDelayMs = 12;
-    private const double SoftDecodeThrottleSlopeKbpsPerMs = 125;
-    private const double SoftDecodeDecayDelaySeconds = 0.2;
+    // 软解模式按需背压：平时保持 60 Mbps 上限以维持原版 4:4:4 清晰度，仅在真实排队超过 25 ms 时临时压低码率防雪崩（最低保底 8 Mbps）。
+    private const double SoftDecodeFloorKbps = 8000;
+    private const double SoftDecodeTargetDelayMs = 25;
+    private const double SoftDecodeThrottleSlopeKbpsPerMs = 1000;
+    private const double SoftDecodeDecayDelaySeconds = 0.15;
     private readonly Dictionary<uint, PacketTrain> trains = [];
     private long received, wireTotal, echoArrived, echoPacketCount, lastArrival;
     private uint echoTimestamp;
@@ -62,7 +61,7 @@ internal sealed class VideoRateFeedback(uint senderSsrc)
         if (now > decodeSampleTimestamp)
         {
             double idleSeconds = (now - decodeSampleTimestamp) / (double)Stopwatch.Frequency;
-            if (idleSeconds >= 1.2) current = 0;
+            if (idleSeconds >= 0.9) current = 0;
             else if (idleSeconds > SoftDecodeDecayDelaySeconds)
                 current *= Math.Pow(0.5, (idleSeconds - SoftDecodeDecayDelaySeconds) / SoftDecodeDecayDelaySeconds);
         }
@@ -72,11 +71,11 @@ internal sealed class VideoRateFeedback(uint senderSsrc)
     private int ComputeRateKbps(double decodeExcessSeconds)
     {
         double rate = capacityKbps * deliveryFraction;
-        if (softwareDecode && rate > 0)
+        if (softwareDecode && decodeExcessSeconds > 0 && rate > 0)
         {
             double cap = Math.Clamp(
-                SoftDecodeCeilingKbps - decodeExcessSeconds * 1000.0 * SoftDecodeThrottleSlopeKbpsPerMs,
-                SoftDecodeFloorKbps, SoftDecodeCeilingKbps);
+                MaximumKbps - decodeExcessSeconds * 1000.0 * SoftDecodeThrottleSlopeKbpsPerMs,
+                SoftDecodeFloorKbps, MaximumKbps);
             rate = Math.Min(rate, cap);
         }
         return (int)(rate / 8) * 8;

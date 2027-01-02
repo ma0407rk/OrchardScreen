@@ -159,37 +159,37 @@ public class VideoRateFeedbackTests
     }
 
     [Fact]
-    public void SoftwareDecodeBackpressureCapsRateReportsQueueDelayAndDecaysWhenIdle()
+    public void SoftwareDecodeBackpressurePreservesFullRateWhenCalmAndThrottlesOnQueueing()
     {
         var feedback = new VideoRateFeedback(4);
         feedback.SetSoftwareDecode(true);
         for (int i = 0; i < 6; i++)
             feedback.Packet(10, 480, (ulong)i, Milliseconds(100 + i * 0.1), 1200, i == 5);
 
-        // 软解正常耗时（<= 12 ms）时封顶在 10 Mbps 且不增加额外队列延迟。
-        feedback.RecordSoftwareDecodeDelay(0.008, Milliseconds(108));
-        var calm = feedback.Build(Milliseconds(110))!;
+        // 软解正常耗时（<= 25 ms）时保持原版 60 Mbps 上限且不增加额外队列延迟，保障 4:4:4 清晰度。
+        feedback.RecordSoftwareDecodeDelay(0.015, Milliseconds(115));
+        var calm = feedback.Build(Milliseconds(118))!;
         Assert.Equal(0, Wire.U16(calm, 26));
-        Assert.InRange(Wire.U16(calm, 30), 10000, 10001);
+        Assert.InRange(Wire.U16(calm, 30), 60000, 60001);
 
-        // 软解排队升至 80 ms 时，平滑后超过 60 ms 阈值，上报排队延迟并把码率压低到 4 Mbps，同时清除稳定位。
-        feedback.RecordSoftwareDecodeDelay(0.080, Milliseconds(120));
-        feedback.RecordSoftwareDecodeDelay(0.080, Milliseconds(130));
-        feedback.RecordSoftwareDecodeDelay(0.080, Milliseconds(140));
-        feedback.RecordSoftwareDecodeDelay(0.080, Milliseconds(150));
-        feedback.RecordSoftwareDecodeDelay(0.080, Milliseconds(160));
-        var throttled = feedback.Build(Milliseconds(165))!;
-        Assert.True(Wire.U16(throttled, 26) > 400);
-        Assert.Equal(4000, Wire.U16(throttled, 30)); // bit 0 = 0（非稳定态）
+        // 软解排队升至 90 ms 时，平滑后超过 77 ms（超出 25 ms 阈值 52+ ms），上报排队延迟并压低至保底 8 Mbps，同时清除稳定位。
+        feedback.RecordSoftwareDecodeDelay(0.090, Milliseconds(130));
+        feedback.RecordSoftwareDecodeDelay(0.090, Milliseconds(140));
+        feedback.RecordSoftwareDecodeDelay(0.090, Milliseconds(150));
+        feedback.RecordSoftwareDecodeDelay(0.090, Milliseconds(160));
+        feedback.RecordSoftwareDecodeDelay(0.090, Milliseconds(170));
+        var throttled = feedback.Build(Milliseconds(175))!;
+        Assert.True(Wire.U16(throttled, 26) > 450);
+        Assert.Equal(8000, Wire.U16(throttled, 30)); // bit 0 = 0（非稳定态）
 
-        // 画面静止超过 1.2 s 后背压自动衰减归零，恢复至软解上限。
-        var recovered = feedback.Build(Milliseconds(1500))!;
+        // 画面静止超过 0.9 s 后背压自动衰减归零，恢复满速 60 Mbps 精修画质。
+        var recovered = feedback.Build(Milliseconds(1200))!;
         Assert.Equal(0, Wire.U16(recovered, 26));
-        Assert.InRange(Wire.U16(recovered, 30), 10000, 10001);
+        Assert.InRange(Wire.U16(recovered, 30), 60000, 60001);
 
-        // 切换回硬件解码（NVDEC）时立即恢复原始 60 Mbps 行为。
+        // 切换回硬件解码（NVDEC）时始终保持原始 60 Mbps 行为。
         feedback.SetSoftwareDecode(false);
-        var hardware = feedback.Build(Milliseconds(1510))!;
+        var hardware = feedback.Build(Milliseconds(1210))!;
         Assert.Equal(0, Wire.U16(hardware, 26));
         Assert.InRange(Wire.U16(hardware, 30), 60000, 60001);
     }

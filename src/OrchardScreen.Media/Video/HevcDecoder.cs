@@ -62,12 +62,6 @@ internal sealed unsafe class HevcDecoder : IDisposable
                 if (created < 0) throw new InvalidOperationException($"Creating the CUDA device failed ({created}).");
                 next->get_format = SelectCuda;
             }
-            else
-            {
-                // 软解路径跳过环路滤波并启用快速解码以降低 CPU 软解延迟；NVDEC 路径保持不变。
-                next->flags2 |= ffmpeg.AV_CODEC_FLAG2_FAST;
-                next->skip_loop_filter = AVDiscard.AVDISCARD_ALL;
-            }
             int opened = ffmpeg.avcodec_open2(next, codec, null);
             if (opened < 0) throw new InvalidOperationException($"Opening the {backend} HEVC decoder failed ({opened}).");
         }
